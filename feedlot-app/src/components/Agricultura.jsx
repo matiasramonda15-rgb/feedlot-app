@@ -1795,6 +1795,40 @@ function TabOrdenes({ ordenes, campos, campanas, campanaActiva, stockAgro, carga
   const [confirmando, setConfirmando] = useState(null) // { id, fecha, ha, productos }
   const [mostrarPlanTanques, setMostrarPlanTanques] = useState(false)
   const [visorOrden, setVisorOrden] = useState(null)
+  // ── Corregir datos de una orden YA REALIZADA ──
+  // Solo lo que no mueve stock: quién la hizo, operarios, fecha, descripción
+  // y observaciones. El contratista y el costo se pueden cambiar mientras no
+  // esté pagada (cambian a quién se le debe y cuánto). Productos y dosis no.
+  const [editandoDatos, setEditandoDatos] = useState(null)
+  async function guardarDatosOrden(o) {
+    const d = editandoDatos
+    const pagada = o.estado_pago === 'pagado'
+    const cambios = {
+      descripcion: d.descripcion.trim() || null,
+      observaciones: d.observaciones.trim() || null,
+    }
+    if (d.fecha) { cambios.fecha = d.fecha; cambios.fecha_realizada = d.fecha }
+    if (!o.es_propia && !pagada) {
+      cambios.proveedor = d.proveedor || null
+      const cHa = parseFloat(d.costo_ha)
+      const ha = parseFloat(o.superficie_ha_real) || 0
+      if (cHa > 0) { cambios.costo_ha = cHa; cambios.costo_total = ha ? Math.round(cHa * ha) : o.costo_total }
+      else if (d.costo_ha === '') { cambios.costo_ha = null; cambios.costo_total = null }
+    }
+    if (o.es_propia) { cambios.empleado1 = d.empleado1 || null; cambios.empleado2 = d.empleado2 || null }
+    const { error } = await supabase.from('ordenes_trabajo').update(cambios).eq('id', o.id)
+    if (error) { alert('No se pudo guardar: ' + error.message); return }
+    // Si el trabajo propio ya está en Servicios, se corrigen ahí también
+    // la fecha y los empleados para que no queden distintos.
+    if (o.es_propia) {
+      const serv = { empleado1: cambios.empleado1, empleado2: cambios.empleado2 }
+      if (d.fecha) serv.fecha = d.fecha
+      const { error: e2 } = await supabase.from('servicios_terceros').update(serv).eq('orden_trabajo_id', o.id)
+      if (e2) alert('La orden se guardó, pero no se pudo actualizar en Servicios: ' + e2.message)
+    }
+    setEditandoDatos(null)
+    await cargar()
+  }
   async function confirmarRealizada(o) {
     const c = confirmando
     const ha = parseFloat(c.ha) || parseFloat(o.superficie_ha_real) || 0
@@ -3072,6 +3106,9 @@ function TabOrdenes({ ordenes, campos, campanas, campanaActiva, stockAgro, carga
                           )}
                           {emitida && <button onClick={() => editarOrden(o)} title="Cambiar campo, fecha, productos o dosis (todavía no se hizo)"
                             style={{ padding: '3px 8px', fontSize: 11, background: S.surface, border: `1px solid ${S.accent}`, color: S.accent, borderRadius: 5, cursor: 'pointer' }}>✏️ Editar</button>}
+                          {!emitida && <button onClick={() => setEditandoDatos(editandoDatos?.id === o.id ? null : { id: o.id, fecha: o.fecha_realizada || o.fecha || '', proveedor: o.proveedor || '', costo_ha: o.costo_ha != null ? String(o.costo_ha) : '', empleado1: o.empleado1 || '', empleado2: o.empleado2 || '', descripcion: o.descripcion || '', observaciones: o.observaciones || '' })}
+                            title="Corregir quién la hizo, operarios, fecha u observaciones (no toca productos ni stock)"
+                            style={{ padding: '3px 8px', fontSize: 11, background: S.surface, border: `1px solid ${S.accent}`, color: S.accent, borderRadius: 5, cursor: 'pointer', whiteSpace: 'nowrap' }}>✏️ Datos</button>}
                           <button onClick={() => setVisorOrden(o.id)}
                             style={{ padding: '3px 8px', fontSize: 11, background: S.greenLight, border: `1px solid ${S.green}`, color: S.green, borderRadius: 5, cursor: 'pointer' }}>📋 Orden</button>
                           {o.estado_pago === 'pagado' && o.costo_total && <button onClick={() => {
@@ -3119,6 +3156,49 @@ function TabOrdenes({ ordenes, campos, campanas, campanaActiva, stockAgro, carga
                         </div>
                       </td>
                     </tr>
+                    {editandoDatos?.id === o.id && (() => {
+                      const d = editandoDatos, set = (k, v) => setEditandoDatos({ ...d, [k]: v })
+                      const pagada = o.estado_pago === 'pagado'
+                      return (
+                      <tr style={{ background: S.accentLight }}>
+                        <td colSpan={11} style={{ padding: '10px 14px' }}>
+                          <div style={{ fontSize: 13, fontWeight: 700, color: S.accent, marginBottom: 8 }}>Corregir datos de la orden #{o.id} — productos, dosis y stock no se tocan</div>
+                          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 8 }}>
+                            <div style={{ width: 160 }}><Label>Fecha en que se hizo</Label><input type="date" value={d.fecha} onChange={e => set('fecha', e.target.value)} style={inputStyle} /></div>
+                            {!o.es_propia && (pagada ? (
+                              <div style={{ fontSize: 12, color: S.muted, alignSelf: 'center' }}>Contratista: <b>{o.proveedor || '—'}</b> · ya está pagada, el contratista y el costo no se cambian desde acá</div>
+                            ) : (
+                              <>
+                                <div style={{ minWidth: 220 }}><Label>Lo hizo (contratista)</Label>
+                                  <SelectBuscable value={d.proveedor} onChange={e => set('proveedor', e.target.value)} style={inputStyle}>
+                                    <option value="">— Seleccioná —</option>
+                                    {d.proveedor && !contactos.some(c => c.nombre === d.proveedor) && <option value={d.proveedor}>{d.proveedor}</option>}
+                                    {contactos.map(c => <option key={c.id} value={c.nombre}>{c.nombre}</option>)}
+                                  </SelectBuscable>
+                                </div>
+                                <div style={{ width: 140 }}><Label>Costo $/ha</Label><input type="number" value={d.costo_ha} onChange={e => set('costo_ha', e.target.value)} style={inputStyle} /></div>
+                              </>
+                            ))}
+                            {o.es_propia && [1, 2].map(n => (
+                              <div key={n} style={{ width: 180 }}><Label>Empleado {n}</Label>
+                                <select value={d[`empleado${n}`]} onChange={e => set(`empleado${n}`, e.target.value)} style={inputStyle}>
+                                  <option value="">— Nadie —</option>
+                                  {d[`empleado${n}`] && !empleados.some(em => em.nombre === d[`empleado${n}`]) && <option value={d[`empleado${n}`]}>{d[`empleado${n}`]}</option>}
+                                  {empleados.map(em => <option key={em.id} value={em.nombre}>{em.nombre}</option>)}
+                                </select>
+                              </div>
+                            ))}
+                            <div style={{ flex: 1, minWidth: 200 }}><Label>Descripción</Label><input value={d.descripcion} onChange={e => set('descripcion', e.target.value)} style={inputStyle} /></div>
+                          </div>
+                          <div style={{ marginBottom: 8 }}><Label>Observaciones</Label><input value={d.observaciones} onChange={e => set('observaciones', e.target.value)} style={inputStyle} /></div>
+                          <div style={{ display: 'flex', gap: 8 }}>
+                            <button onClick={() => guardarDatosOrden(o)} style={{ padding: '7px 16px', fontSize: 12, fontWeight: 700, background: S.accent, border: 'none', color: '#fff', borderRadius: 6, cursor: 'pointer' }}>Guardar cambios</button>
+                            <button onClick={() => setEditandoDatos(null)} style={{ padding: '7px 12px', fontSize: 12, background: 'transparent', border: `1px solid ${S.border}`, color: S.muted, borderRadius: 6, cursor: 'pointer' }}>Cancelar</button>
+                          </div>
+                        </td>
+                      </tr>
+                      )
+                    })()}
                     {confirmando?.id === o.id && (
                       <tr style={{ background: S.greenLight }}>
                         <td colSpan={11} style={{ padding: '10px 14px' }}>
