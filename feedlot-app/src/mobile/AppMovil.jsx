@@ -13,6 +13,7 @@ import Pesada from '../components/Pesada'
 import Alimentacion from '../components/Alimentacion'
 import Sanidad from '../components/Sanidad'
 import Servicios from '../components/Servicios'
+import BannerOffline from './BannerOffline'
 import Agricultura from '../components/Agricultura'
 import { confirmarPesadaClasificacion } from '../shared/pesadaLogic'
 var C = {
@@ -154,7 +155,10 @@ export default function AppMovil({ usuario, onLogout }) {
   }
   return (
     <div ref={contRef} style={{ maxWidth: 420, margin: '0 auto', height: '100vh', display: 'flex', flexDirection: 'column', background: C.bg, fontFamily: C.sans, color: C.text, position: 'relative', overflow: 'hidden' }}>
-      {pantallas[pantalla] || pantallas.home}
+      <BannerOffline />
+      <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', position: 'relative' }}>
+        {pantallas[pantalla] || pantallas.home}
+      </div>
       {avisoSalir && (
         <div style={{ position: 'absolute', bottom: 24, left: '50%', transform: 'translateX(-50%)', background: '#000C', color: '#fff', padding: '8px 16px', borderRadius: 20, fontSize: 13, zIndex: 9999, whiteSpace: 'nowrap' }}>
           Tocá atrás de nuevo para salir
