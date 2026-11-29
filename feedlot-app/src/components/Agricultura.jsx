@@ -12,6 +12,7 @@ import GranosUbicaciones from './GranosUbicaciones'
 import PlanTanques from './PlanTanques'
 import MapasCampos, { BotonMapa, mapaPintadoDataURL } from './MapasCampos'
 import { useBorrador } from '../shared/useBorrador'
+import { sincronizarFechaSiembra } from '../shared/serviciosLogic'
 import { confirmarSiHayOrdenParecida } from '../shared/ordenesDuplicadas'
 import { opcionesUnidades, unidadMarcada, toggleUnidad } from '../shared/unidadesProductivas'
 import { pedirRemitoRetiro, confirmarRemitoNuevo } from '../shared/retiroRemito'
@@ -1825,6 +1826,11 @@ function TabOrdenes({ ordenes, campos, campanas, campanaActiva, stockAgro, carga
       if (d.fecha) serv.fecha = d.fecha
       const { error: e2 } = await supabase.from('servicios_terceros').update(serv).eq('orden_trabajo_id', o.id)
       if (e2) alert('La orden se guardó, pero no se pudo actualizar en Servicios: ' + e2.message)
+    }
+    // Si es una siembra, la fecha de siembra de la campaña acompaña
+    if (d.fecha && d.fecha !== o.fecha) {
+      const { error: e3 } = await sincronizarFechaSiembra(supabase, o, d.fecha)
+      if (e3) alert('La orden se guardó, pero no se pudo corregir la fecha de siembra en la campaña: ' + e3.message)
     }
     setEditandoDatos(null)
     await cargar()

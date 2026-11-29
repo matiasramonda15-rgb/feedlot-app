@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { supabase } from '../supabase'
 import { hoyLocal, fechaLocal } from '../shared/dateUtils'
-import { registrarServicioTercero } from '../shared/serviciosLogic'
+import { registrarServicioTercero, sincronizarOrdenConServicio } from '../shared/serviciosLogic'
 import { PAGO_INIT, ListaPagos } from './PagoFormulario'
 import { generarReciboDeCobro } from '../shared/reciboLogic'
 import SelectBuscable from './SelectBuscable'
@@ -717,6 +717,9 @@ export default function Servicios({ usuario, mobile, nav }) {
     if (servicioActual?.orden_trabajo_id) {
       const { error: errOrden } = await supabase.from('ordenes_trabajo').update({ costo_ha: precioHaNum, costo_total: totalNum }).eq('id', servicioActual.orden_trabajo_id)
       if (errOrden) alert('El servicio se guardó, pero no se pudo actualizar el precio en la orden de Agricultura: ' + errOrden.message)
+      // Fecha y hectáreas: también a la orden y (si es siembra) a la campaña
+      const { error: errSync } = await sincronizarOrdenConServicio(supabase, servicioActual.orden_trabajo_id, { fecha: formEdit.fecha, hectareas: formEdit.hectareas })
+      if (errSync) alert('El servicio se guardó, pero no se pudo corregir la fecha/hectáreas en Agricultura: ' + errSync.message)
     }
     setEditandoId(null)
     await cargar()
@@ -1314,6 +1317,8 @@ export default function Servicios({ usuario, mobile, nav }) {
                           </select>
                           <label style={lblM}>Hectáreas</label>
                           <input type="number" value={editSvcM.hectareas} onChange={e => setEditSvcM({...editSvcM, hectareas: e.target.value})} style={inpM} inputMode="decimal" />
+                          <label style={lblM}>Fecha</label>
+                          <input type="date" value={editSvcM.fecha || ''} onChange={e => setEditSvcM({...editSvcM, fecha: e.target.value})} style={inpM} />
                           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                             <div>
                               <label style={lblM}>Empleado 1</label>
@@ -1334,12 +1339,19 @@ export default function Servicios({ usuario, mobile, nav }) {
                           <div style={{ display: 'flex', gap: 8 }}>
                             <button onClick={async () => {
                               if (navigator.onLine === false) { alert('Sin señal: para editar un servicio ya enviado hace falta conexión. Probá cuando vuelva la señal.'); return }
-                              await supabase.from('servicios_terceros').update({
+                              const { error: errEdit } = await supabase.from('servicios_terceros').update({
                                 campo: editSvcM.campo || null, nro_lote: editSvcM.nro_lote || null, cliente: editSvcM.cliente || null,
                                 labor: editSvcM.labor, cultivo: editSvcM.cultivo,
                                 hectareas: parseFloat(editSvcM.hectareas) || s.hectareas,
+                                fecha: editSvcM.fecha || s.fecha,
                                 empleado1: editSvcM.empleado1 || null, empleado2: editSvcM.empleado2 || null,
                               }).eq('id', s.id)
+                              if (errEdit) { alert('No se pudo guardar: ' + errEdit.message); return }
+                              // Si es un trabajo propio, la orden de Agricultura (y la campaña) acompañan
+                              if (s.orden_trabajo_id) {
+                                const { error: errSync } = await sincronizarOrdenConServicio(supabase, s.orden_trabajo_id, { fecha: editSvcM.fecha || s.fecha, hectareas: parseFloat(editSvcM.hectareas) || s.hectareas })
+                                if (errSync) alert('El servicio se guardó, pero no se pudo corregir en Agricultura: ' + errSync.message)
+                              }
                               await cargar()
                               setEditandoSvcIdM(null)
                             }} style={{ flex: 1, padding: '11px', fontSize: 13, fontWeight: 600, background: CM.accent, border: 'none', color: '#fff', borderRadius: 8, cursor: 'pointer', fontFamily: CM.sans }}>
