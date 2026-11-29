@@ -27,11 +27,11 @@ export default function BannerOffline() {
   if (!online) {
     return (
       <Franja color="#F5A623">
-        📴 Sin señal{pendientes ? ` · ${pendientes} ${pendientes === 1 ? 'carga' : 'cargas'} sin enviar` : ''} — Servicios se puede cargar igual
+        📴 Sin señal{pendientes ? ` · ${pendientes} ${pendientes === 1 ? 'carga' : 'cargas'} sin enviar` : ''} — Servicios y Mercadería se pueden cargar igual
       </Franja>
     )
   }
-  if (conError) return <Franja color="#F55B5B">⚠ {conError} {conError === 1 ? 'carga' : 'cargas'} con error — revisalas en Servicios</Franja>
+  if (conError) return <Franja color="#F55B5B">⚠ {conError} {conError === 1 ? 'carga' : 'cargas'} con error — revisalas en Servicios / Mercadería</Franja>
   if (pendientes) {
     return (
       <Franja color="#F5A623">
