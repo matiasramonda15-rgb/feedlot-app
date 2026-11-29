@@ -8,6 +8,7 @@ import SelectBuscable from './SelectBuscable'
 import { useBorrador } from '../shared/useBorrador'
 import { confirmarSiHayOrdenParecida, TIPO_ORDEN_DE_LABOR } from '../shared/ordenesDuplicadas'
 import { opcionesUnidades, destinosUnidad, esUnidad, formsPorDestino } from '../shared/unidadesProductivas'
+import { encolar, procesarCola, descartarItem, reintentarItem, registrarProcesador, useCola, useOnline, guardarCache, leerCache, esErrorDeRed, conTiempo, sinSenal } from '../shared/offline'
 
 const CM = { bg: '#0D1B2A', surface: '#1A2D3D', surface2: '#243447', border: '#2D4357', text: '#E8F0F8', muted: '#7A9AB8', accent: '#5BB8F5', green: '#4CAF82', greenLight: '#1A3D2E', amber: '#F5A623', amberLight: '#3D2E1A', red: '#F55B5B', mono: "'IBM Plex Mono', monospace", sans: "'IBM Plex Sans', sans-serif" }
 function MobileTopbar({ titulo, sub, onBack }) {
@@ -195,6 +196,104 @@ async function registrarSiembraEnCampana(supabase, { ordenId, campanaId, campoId
   if (planId) await supabase.from('ordenes_trabajo').update({ plan_id: planId }).eq('id', ordenId)
 }
 
+// ── Servicio cargado desde el celular (con o sin señal) ─────────────────────
+// Todo servicio del celular pasa por la cola offline (shared/offline.js): se
+// guarda primero en el teléfono y enseguida se intenta mandar. Si hay señal,
+// sale en el momento; si no, queda pendiente y se manda solo cuando vuelve.
+// Por eso el payload lleva TODO lo necesario ya resuelto (nombre del campo,
+// número de lote, precio del día de cada insumo): al mandarlo más tarde no se
+// depende de lo que haya en pantalla.
+// Cada paso queda anotado en `progreso`: si la señal se corta a la mitad, al
+// reintentar no se vuelve a crear el servicio ni a descontar dos veces stock.
+function armarPayloadServicio(f, { campos, stockAgro, usuarioId }) {
+  const campo = campos.find(c => c.id === parseInt(f.campo_id))
+  const productosUsados = (f.productos || []).filter(p => p.id && parseFloat(p.total) > 0)
+  return {
+    f: { ...f, productos: productosUsados },
+    campoNombre: f.esParaAgricultura ? (campo?.nombre || '') : f.campo,
+    loteNumero: f.esParaAgricultura ? (campo?.lotes_agricolas?.find(l => l.id === parseInt(f.lote_id))?.numero || '') : f.nro_lote,
+    // Solo los insumos usados, con su precio de hoy (sin IVA, el del stock)
+    stockUsado: productosUsados.map(p => (stockAgro || []).find(x => String(x.id) === String(p.id))).filter(Boolean)
+      .map(x => ({ id: x.id, insumo: x.insumo, tipo: x.tipo, unidad: x.unidad, precio_referencia: x.precio_referencia, precio_referencia_usd: x.precio_referencia_usd })),
+    usuarioId: usuarioId || null,
+  }
+}
+function resumenServicio(p) {
+  const f = p.f
+  return `${f.labor}${f.cultivo ? ' · ' + f.cultivo : ''} · ${f.hectareas} ha · ${p.campoNombre || f.cliente || '—'}${p.loteNumero ? ' · lote ' + p.loteNumero : ''} · ${f.fecha ? new Date(f.fecha + 'T12:00:00').toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }) : ''}`
+}
+// Si el error es de señal, se corta acá y la cola lo reintenta después.
+const siEsDeRedCortar = error => { if (error && esErrorDeRed(error)) throw { error } }
+
+async function enviarServicio(p, progreso, guardarProgreso) {
+  const f = p.f
+  const costoNum = f.esParaAgricultura ? (parseFloat(f.costo_total) || null) : null
+  if (!progreso.servicioId) {
+    const { data, error } = await registrarServicioTercero(supabase, {
+      campania: f.campania, tipoServicio: f.tipo_servicio,
+      cliente: f.tipo_servicio === 'propio' ? null : f.cliente,
+      labor: f.labor, cultivo: f.cultivo,
+      campo: p.campoNombre, nroLote: p.loteNumero,
+      fecha: f.fecha, hectareas: f.hectareas,
+      empleado1: f.empleado1, empleado2: f.empleado2, observaciones: f.observaciones,
+      total: costoNum, precioHa: (costoNum && f.hectareas) ? Math.round(costoNum / parseFloat(f.hectareas)) : null,
+      estadoPago: (f.esParaAgricultura && costoNum) ? 'pagado' : 'pendiente',
+    })
+    if (error) throw { error }
+    guardarProgreso({ servicioId: data.id })
+  }
+  if (!f.esParaAgricultura) return {}
+
+  // Si es para un lote de Agricultura, se refleja del otro lado como una
+  // orden de trabajo — mismo criterio que en la versión de escritorio.
+  const productosValidos = f.productos || []
+  if (!progreso.ordenId) {
+    const tipoOrdenMap = { 'Siembra': 'Siembra', 'Cosecha': 'Cosecha', 'Pulverización': 'Pulverizacion', 'Fertilización': 'Fertilizacion', 'Roturación': 'Labranza', 'Rastreo': 'Labranza', 'Flete': 'Otro', 'Otro': 'Otro' }
+    const { data: ordenCreada, error: errOrden } = await supabase.from('ordenes_trabajo').insert({
+      campo_id: parseInt(f.campo_id), lote_id: f.lote_id ? parseInt(f.lote_id) : null,
+      campana_id: f.campana_id ? parseInt(f.campana_id) : null,
+      tipo: tipoOrdenMap[f.labor] || 'Otro', fecha: f.fecha,
+      descripcion: `Cargado desde Servicios (celular) — ${f.labor}`,
+      proveedor: null, es_propia: true,
+      superficie_ha_real: parseFloat(f.hectareas) || null,
+      productos: productosValidos.map(pr => ({ id: pr.id, total: pr.total, dosis: parseFloat(f.hectareas) > 0 ? String(Math.round(parseFloat(pr.total) / parseFloat(f.hectareas) * 1000) / 1000) : null, ...precioDelDia(p.stockUsado, pr.id) })),
+      costo_total: costoNum, costo_ha: (costoNum && f.hectareas) ? Math.round(costoNum / parseFloat(f.hectareas)) : null,
+      estado: 'completado', estado_pago: costoNum ? 'pagado' : 'pendiente',
+      observaciones: `Servicio interno #${progreso.servicioId} — usa maquinaria de Servicios`,
+      registrado_por: p.usuarioId,
+    }).select().single()
+    siEsDeRedCortar(errOrden)
+    if (errOrden) return { aviso: 'El servicio se guardó, pero no se pudo reflejar en Agricultura: ' + errOrden.message }
+    guardarProgreso({ ordenId: ordenCreada.id })
+  }
+  if (!progreso.vinculado) {
+    const { error } = await supabase.from('servicios_terceros').update({ orden_trabajo_id: progreso.ordenId }).eq('id', progreso.servicioId)
+    siEsDeRedCortar(error)
+    guardarProgreso({ vinculado: true })
+  }
+  if (f.labor === 'Siembra' && !progreso.siembra) {
+    await registrarSiembraEnCampana(supabase, {
+      ordenId: progreso.ordenId, campanaId: f.campana_id ? parseInt(f.campana_id) : null, campoId: parseInt(f.campo_id),
+      loteId: f.lote_id ? parseInt(f.lote_id) : null, cultivo: f.cultivo, ha: parseFloat(f.hectareas) || null,
+      fecha: f.fecha, productos: productosValidos, stockAgro: p.stockUsado,
+    })
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) throw { error: { message: 'Failed to fetch' } }
+    guardarProgreso({ siembra: true })
+  }
+  // Descontar del stock cada producto usado, uno por uno (anotando cada
+  // descuento, para no descontar dos veces si se corta la señal)
+  for (let i = 0; i < productosValidos.length; i++) {
+    if (progreso['stock' + i]) continue
+    const pr = productosValidos[i]
+    const { error } = await supabase.rpc('incrementar_stock_agro', { p_id: parseInt(pr.id), p_delta: -parseFloat(pr.total) })
+    siEsDeRedCortar(error)
+    if (error) throw { error: { message: `El servicio y la orden se guardaron, pero no se pudo descontar del stock el insumo #${pr.id}: ${error.message}` } }
+    guardarProgreso({ ['stock' + i]: true })
+  }
+  return {}
+}
+registrarProcesador('servicio', enviarServicio)
+
 export default function Servicios({ usuario, mobile, nav }) {
   const [tab, setTab] = useState('servicios')
   const [loading, setLoading] = useState(true)
@@ -230,6 +329,16 @@ export default function Servicios({ usuario, mobile, nav }) {
   const [editDescPatenteM, setEditDescPatenteM] = useState('')
   const [editandoSvcIdM, setEditandoSvcIdM] = useState(null)
   const [editSvcM, setEditSvcM] = useState({})
+  // Modo sin conexión (celular): cargas pendientes de envío y datos guardados
+  const online = useOnline()
+  const colaServicios = useCola('servicio')
+  const [datosDeCacheM, setDatosDeCacheM] = useState(null) // fecha de la copia guardada, si se está usando
+  // Cuando la cola se achica (se mandaron pendientes), recargar la lista
+  const largoColaRef = useRef(colaServicios.length)
+  useEffect(() => {
+    if (mobile && colaServicios.length < largoColaRef.current) cargar()
+    largoColaRef.current = colaServicios.length
+  }, [colaServicios.length])
 
   // Filtros
   const [filtros, setFiltros] = useState({ campania: '', cliente: '', labor: '', cultivo: '', tipo: '', estado: '', empleado: '' })
@@ -300,8 +409,26 @@ export default function Servicios({ usuario, mobile, nav }) {
     if (mobile && campanas.length > 0 && !formM.campania) setFormM(f => ({...f, campania: campanas[0].nombre}))
   }, [campanas, mobile])
 
+  // Sin señal en el celular: se arma la pantalla con la última copia guardada
+  function cargarDesdeCacheM() {
+    const c = leerCache('servicios-movil')
+    if (!c) { setLoading(false); return }
+    const d = c.datos
+    setCampanas(d.campanas || []); setEmpleados(d.empleados || []); setContactos(d.contactos || [])
+    setCampos(d.campos || []); setStockAgro(d.stockAgro || []); setServicios(d.servicios || [])
+    setDatosDeCacheM(c.t)
+    setLoading(false)
+  }
+
   async function cargar() {
-    const { data: camps } = await supabase.from('campanas').select('*').eq('activa', true).order('nombre', { ascending: false })
+    // En el celular: sin señal (o si no contesta en 6 s) se usa la copia guardada
+    if (mobile && sinSenal() && leerCache('servicios-movil')) { cargarDesdeCacheM(); return }
+    const pedidoCamps = supabase.from('campanas').select('*').eq('activa', true).order('nombre', { ascending: false })
+    const { data: camps, error: errCamps } = mobile && leerCache('servicios-movil')
+      ? await conTiempo(pedidoCamps, 6000, { data: null, error: { message: 'timeout' } })
+      : await pedidoCamps
+    if (mobile && errCamps && esErrorDeRed(errCamps)) { cargarDesdeCacheM(); return }
+    setDatosDeCacheM(null)
     setCampanas(camps || [])
     const { data: emps } = await supabase.from('empleados').select('*').eq('activo', true).order('nombre')
     setEmpleados(emps || [])
@@ -327,6 +454,17 @@ export default function Servicios({ usuario, mobile, nav }) {
       for (const c of incompletas || []) { const p = pares.find(x => x[0] === c.id); if (p) await completarCosecha(c.id, p[2], p[1], cps || []) }
     })()
     setStockAgro(sa || [])
+    // Guardar en el celular lo necesario para cargar servicios sin señal
+    if (mobile && s && cps) {
+      const lim = new Date(); lim.setDate(lim.getDate() - 60)
+      const limStr = `${lim.getFullYear()}-${String(lim.getMonth() + 1).padStart(2, '0')}-${String(lim.getDate()).padStart(2, '0')}`
+      guardarCache('servicios-movil', {
+        campanas: camps || [], empleados: emps || [],
+        contactos: (ct || []).filter(esClienteServicios).map(c => ({ id: c.id, nombre: c.nombre, tipos: c.tipos, tipo: c.tipo, actividades: c.actividades })),
+        campos: cps || [], stockAgro: sa || [],
+        servicios: (s || []).filter(x => (x.fecha || '').slice(0, 10) >= limStr),
+      })
+    }
     // Cargar config mano de obra
     const { data: cmo } = await supabase.from('config_mano_obra').select('*').eq('activo', true).order('id')
     setConfigMO(cmo || [])
@@ -753,69 +891,38 @@ export default function Servicios({ usuario, mobile, nav }) {
       if (formM.esParaAgricultura && !formM.campo_id) { alert('Seleccioná el campo de Agricultura'); return }
       const formsAGuardar = formM.esParaAgricultura ? formsPorDestino(formM, campos) : [formM]
       if (!formsAGuardar.length) { alert('Elegí el lote de nuevo'); return }
-      if (formM.esParaAgricultura && !(await confirmarSiHayOrdenParecida(supabase, { tipo: TIPO_ORDEN_DE_LABOR[formM.labor] || 'Otro', fecha: formM.fecha, destinos: formsAGuardar.map(f => ({ campoId: parseInt(f.campo_id), loteId: f.lote_id ? parseInt(f.lote_id) : null })), campos }))) return
+      // (sin señal este control no se puede hacer y se saltea solo)
+      if (formM.esParaAgricultura && navigator.onLine !== false && !(await confirmarSiHayOrdenParecida(supabase, { tipo: TIPO_ORDEN_DE_LABOR[formM.labor] || 'Otro', fecha: formM.fecha, destinos: formsAGuardar.map(f => ({ campoId: parseInt(f.campo_id), loteId: f.lote_id ? parseInt(f.lote_id) : null })), campos }))) return
       setGuardandoM(true)
+      // Cada campo/lote se guarda primero en el celular y enseguida se intenta
+      // mandar. Si no hay señal, queda pendiente y se manda solo después.
+      let quedaronPendientes = 0
+      const avisos = []
       for (const f of formsAGuardar) {
-        if (!(await guardarServicioUnoM(f))) { setGuardandoM(false); return }
-      }
-      async function guardarServicioUnoM(f) {
-      const costoNum = f.esParaAgricultura ? (parseFloat(f.costo_total) || null) : null
-      const { data: servicioCreado, error } = await registrarServicioTercero(supabase, {
-        campania: f.campania, tipoServicio: f.tipo_servicio,
-        cliente: f.tipo_servicio === 'propio' ? null : f.cliente,
-        labor: f.labor, cultivo: f.cultivo,
-        campo: f.esParaAgricultura ? (campos.find(c => c.id === parseInt(f.campo_id))?.nombre || '') : f.campo,
-        nroLote: f.esParaAgricultura ? (campos.find(c => c.id === parseInt(f.campo_id))?.lotes_agricolas?.find(l => l.id === parseInt(f.lote_id))?.numero || '') : f.nro_lote,
-        fecha: f.fecha, hectareas: f.hectareas,
-        empleado1: f.empleado1, empleado2: f.empleado2, observaciones: f.observaciones,
-        total: costoNum, precioHa: (costoNum && f.hectareas) ? Math.round(costoNum / parseFloat(f.hectareas)) : null,
-        estadoPago: (f.esParaAgricultura && costoNum) ? 'pagado' : 'pendiente',
-      })
-      if (error) { alert('Error: ' + error.message); return false }
-
-      // Si es para un lote de Agricultura, se refleja del otro lado como una
-      // orden de trabajo — mismo criterio que en la versión de escritorio.
-      if (f.esParaAgricultura) {
-        const tipoOrdenMap = { 'Siembra': 'Siembra', 'Cosecha': 'Cosecha', 'Pulverización': 'Pulverizacion', 'Fertilización': 'Fertilizacion', 'Roturación': 'Labranza', 'Rastreo': 'Labranza', 'Flete': 'Otro', 'Otro': 'Otro' }
-        const productosValidos = f.productos.filter(p => p.id && parseFloat(p.total) > 0)
-        const { data: ordenCreada, error: errOrden } = await supabase.from('ordenes_trabajo').insert({
-          campo_id: parseInt(f.campo_id), lote_id: f.lote_id ? parseInt(f.lote_id) : null,
-          campana_id: f.campana_id ? parseInt(f.campana_id) : null,
-          tipo: tipoOrdenMap[f.labor] || 'Otro', fecha: f.fecha,
-          descripcion: `Cargado desde Servicios (celular) — ${f.labor}`,
-          proveedor: null, es_propia: true,
-          superficie_ha_real: parseFloat(f.hectareas) || null,
-          productos: productosValidos.map(p => ({ id: p.id, total: p.total, dosis: parseFloat(f.hectareas) > 0 ? String(Math.round(parseFloat(p.total) / parseFloat(f.hectareas) * 1000) / 1000) : null, ...precioDelDia(stockAgro, p.id) })),
-          costo_total: costoNum, costo_ha: (costoNum && f.hectareas) ? Math.round(costoNum / parseFloat(f.hectareas)) : null,
-          estado: 'completado', estado_pago: costoNum ? 'pagado' : 'pendiente',
-          observaciones: `Servicio interno #${servicioCreado?.id} — usa maquinaria de Servicios`,
-          registrado_por: usuario?.id,
-        }).select().single()
-        if (errOrden) {
-          alert('El servicio se guardó, pero no se pudo reflejar en Agricultura: ' + errOrden.message)
-        } else {
-          await supabase.from('servicios_terceros').update({ orden_trabajo_id: ordenCreada?.id }).eq('id', servicioCreado?.id)
-          if (f.labor === 'Siembra') await registrarSiembraEnCampana(supabase, {
-            ordenId: ordenCreada?.id, campanaId: f.campana_id ? parseInt(f.campana_id) : null, campoId: parseInt(f.campo_id),
-            loteId: f.lote_id ? parseInt(f.lote_id) : null, cultivo: f.cultivo, ha: parseFloat(f.hectareas) || null,
-            fecha: f.fecha, productos: productosValidos, stockAgro,
-          })
-          for (const p of productosValidos) {
-            await supabase.rpc('incrementar_stock_agro', { p_id: parseInt(p.id), p_delta: -parseFloat(p.total) })
-          }
+        const payload = armarPayloadServicio(f, { campos, stockAgro, usuarioId: usuario?.id })
+        const id = encolar('servicio', payload, resumenServicio(payload))
+        const r = await procesarCola(id)
+        r.enviados.forEach(e => { if (e.aviso) avisos.push(e.aviso) })
+        const err = r.conError.find(e => e.id === id)
+        if (err) {
+          // Error "de verdad" (no de señal). Si no se llegó a guardar nada, se
+          // saca de la cola y el formulario queda como estaba para corregirlo.
+          if (err.sinNadaGuardado) descartarItem(id)
+          alert('Error: ' + err.error)
+          setGuardandoM(false)
+          await cargar()
+          return
         }
+        if (!r.enviados.some(e => e.id === id)) quedaronPendientes++
       }
-
-        return true
-      }
+      avisos.forEach(a => alert(a))
       setGuardandoM(false)
-      // Formulario en blanco para el próximo servicio (antes quedaban
-      // cargados labor, cultivo, tipo, fecha y se limpiaba recién a los 2 s).
+      // Formulario en blanco para el próximo servicio
       setFormM({ campania: campanas[0]?.nombre || '', tipo_servicio: 'tercero', cliente: '', clienteNuevo: '', labor: 'Siembra', cultivo: 'Maíz', campo: '', nro_lote: '', fecha: hoyLocal(), hectareas: '', empleado1: '', empleado2: '', observaciones: '', esParaAgricultura: false, campo_id: '', lote_id: '', campana_id: '', costo_total: '', productos: [] })
       try { window.scrollTo({ top: 0, behavior: 'smooth' }) } catch { /* nada */ }
-      setOkM('servicio')
-      setTimeout(() => setOkM(''), 2500)
-      await cargar()
+      setOkM(quedaronPendientes ? 'servicio-offline' : 'servicio')
+      setTimeout(() => setOkM(''), quedaronPendientes ? 4000 : 2500)
+      if (!quedaronPendientes) await cargar()
     }
 
     async function guardarRegistroMercaderiaM() {
@@ -895,6 +1002,21 @@ export default function Servicios({ usuario, mobile, nav }) {
               {okM === 'servicio' && (
                 <div style={{ background: CM.greenLight, border: `1px solid ${CM.green}`, borderRadius: 10, padding: '1rem', marginBottom: '1rem', textAlign: 'center', fontSize: 14, fontWeight: 600, color: CM.green }}>
                   ✓ Servicio registrado
+                </div>
+              )}
+              {okM === 'servicio-offline' && (
+                <div style={{ background: CM.amberLight, border: `1px solid ${CM.amber}`, borderRadius: 10, padding: '1rem', marginBottom: '1rem', textAlign: 'center', fontSize: 14, fontWeight: 600, color: CM.amber }}>
+                  📴 Guardado en el celular — se envía solo cuando vuelva la señal
+                </div>
+              )}
+              {datosDeCacheM && (
+                <div style={{ background: CM.surface2, border: `1px solid ${CM.border}`, borderRadius: 10, padding: '10px 12px', marginBottom: '1rem', fontSize: 12, color: CM.muted }}>
+                  📴 Sin señal. Las listas (campos, clientes, stock) son las guardadas el {new Date(datosDeCacheM).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}. Podés cargar igual: se envía al volver la señal.
+                </div>
+              )}
+              {!datosDeCacheM && !online && campos.length === 0 && !loading && (
+                <div style={{ background: CM.amberLight, border: `1px solid ${CM.amber}`, borderRadius: 10, padding: '10px 12px', marginBottom: '1rem', fontSize: 12, color: CM.amber }}>
+                  📴 Sin señal y todavía no hay listas guardadas en este celular. Abrí Servicios una vez con señal para poder cargar sin conexión.
                 </div>
               )}
               <label style={lblM}>Campaña</label>
@@ -1019,6 +1141,31 @@ export default function Servicios({ usuario, mobile, nav }) {
                 style={{ width: '100%', padding: '14px', fontSize: 15, fontWeight: 600, background: CM.accent, border: 'none', color: '#fff', borderRadius: 10, cursor: 'pointer', fontFamily: CM.sans, marginBottom: 24 }}>
                 {guardandoM ? 'Guardando...' : '💾 Guardar servicio'}
               </button>
+              {colaServicios.length > 0 && (
+                <div style={{ marginBottom: 20 }}>
+                  <div style={{ fontSize: 11, fontWeight: 600, color: CM.amber, textTransform: 'uppercase', letterSpacing: '.05em', marginBottom: 10 }}>⏳ Sin enviar ({colaServicios.length})</div>
+                  {colaServicios.map(it => (
+                    <div key={it.id} style={{ background: CM.surface, border: `1px solid ${it.error ? CM.red : CM.amber}`, borderRadius: 10, padding: '10px 12px', marginBottom: 8 }}>
+                      <div style={{ fontSize: 13, fontWeight: 600 }}>{it.resumen}</div>
+                      <div style={{ fontSize: 11, color: CM.muted, marginTop: 3 }}>
+                        Cargado {new Date(it.creado).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
+                        {it.progreso?.servicioId ? ' · ya se guardó en parte' : ''}
+                      </div>
+                      {it.error ? (
+                        <>
+                          <div style={{ fontSize: 12, color: CM.red, marginTop: 6 }}>⚠ {it.error}</div>
+                          <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                            <button onClick={() => { reintentarItem(it.id); procesarCola(it.id) }} style={{ flex: 1, padding: '8px', fontSize: 12, fontWeight: 600, background: CM.surface2, border: `1px solid ${CM.accent}`, color: CM.accent, borderRadius: 8, cursor: 'pointer' }}>Reintentar</button>
+                            <button onClick={() => { if (confirm(it.progreso?.servicioId ? 'Una parte ya se guardó en el sistema. ¿Sacarla de la lista igual? (lo que falta habría que cargarlo a mano desde la PC)' : '¿Descartar esta carga? No se va a guardar.')) descartarItem(it.id) }} style={{ flex: 1, padding: '8px', fontSize: 12, background: 'transparent', border: `1px solid ${CM.red}`, color: CM.red, borderRadius: 8, cursor: 'pointer' }}>Descartar</button>
+                          </div>
+                        </>
+                      ) : (
+                        <div style={{ fontSize: 11, color: CM.amber, marginTop: 4 }}>{online ? 'Enviando…' : 'Esperando señal'}</div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
               {serviciosRecientesM.length > 0 && (
                 <div style={{ marginBottom: 32 }}>
                   <div style={{ fontSize: 11, fontWeight: 600, color: CM.muted, textTransform: 'uppercase', letterSpacing: '.05em', marginBottom: 10 }}>Últimos 60 días ({serviciosRecientesM.length})</div>
@@ -1088,6 +1235,7 @@ export default function Servicios({ usuario, mobile, nav }) {
                           <div style={{ height: 12 }} />
                           <div style={{ display: 'flex', gap: 8 }}>
                             <button onClick={async () => {
+                              if (navigator.onLine === false) { alert('Sin señal: para editar un servicio ya enviado hace falta conexión. Probá cuando vuelva la señal.'); return }
                               await supabase.from('servicios_terceros').update({
                                 campo: editSvcM.campo || null, nro_lote: editSvcM.nro_lote || null, cliente: editSvcM.cliente || null,
                                 labor: editSvcM.labor, cultivo: editSvcM.cultivo,
@@ -1115,6 +1263,11 @@ export default function Servicios({ usuario, mobile, nav }) {
 
           {tabM === 'mercaderia' && (
             <div>
+              {!online && (
+                <div style={{ background: CM.amberLight, border: `1px solid ${CM.amber}`, borderRadius: 10, padding: '10px 12px', marginBottom: '1rem', fontSize: 12, color: CM.amber }}>
+                  📴 Sin señal: Mercadería todavía necesita conexión para guardar. Anotá los camiones y cargalos cuando vuelva la señal.
+                </div>
+              )}
               {okM === 'descarga' && (
                 <div style={{ background: CM.greenLight, border: `1px solid ${CM.green}`, borderRadius: 10, padding: '1rem', marginBottom: '1rem', textAlign: 'center', fontSize: 14, fontWeight: 600, color: CM.green }}>
                   ✓ Descarga registrada
