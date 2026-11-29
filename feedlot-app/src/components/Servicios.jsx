@@ -8,7 +8,7 @@ import SelectBuscable from './SelectBuscable'
 import { useBorrador } from '../shared/useBorrador'
 import { confirmarSiHayOrdenParecida, TIPO_ORDEN_DE_LABOR } from '../shared/ordenesDuplicadas'
 import { opcionesUnidades, destinosUnidad, esUnidad, formsPorDestino } from '../shared/unidadesProductivas'
-import { encolar, procesarCola, descartarItem, reintentarItem, registrarProcesador, useCola, useOnline, guardarCache, leerCache, esErrorDeRed, conTiempo, sinSenal } from '../shared/offline'
+import { encolar, procesarCola, descartarItem, reintentarItem, registrarProcesador, useCola, useOnline, guardarCache, leerCache, esErrorDeRed, conTiempo, sinSenal, verCola, esIdProvisorio, nuevoIdProvisorio, guardarIdReal, idReal } from '../shared/offline'
 
 const CM = { bg: '#0D1B2A', surface: '#1A2D3D', surface2: '#243447', border: '#2D4357', text: '#E8F0F8', muted: '#7A9AB8', accent: '#5BB8F5', green: '#4CAF82', greenLight: '#1A3D2E', amber: '#F5A623', amberLight: '#3D2E1A', red: '#F55B5B', mono: "'IBM Plex Mono', monospace", sans: "'IBM Plex Sans', sans-serif" }
 function MobileTopbar({ titulo, sub, onBack }) {
@@ -294,6 +294,57 @@ async function enviarServicio(p, progreso, guardarProgreso) {
 }
 registrarProcesador('servicio', enviarServicio)
 
+// ── Mercadería desde el celular (con o sin señal) ───────────────────────────
+// Igual que los servicios: el registro del campo y cada camión/bolsa se
+// guardan primero en el celular y se mandan cuando hay señal. Un campo creado
+// sin señal tiene un id provisorio; sus camiones esperan a que se envíe.
+async function enviarRegistroMercaderia(p, progreso, guardarProgreso) {
+  if (progreso.realId) return {}
+  const { data, error } = await supabase.from('registros_mercaderia').insert(p.fila).select().single()
+  if (error) throw { error }
+  guardarIdReal(p.tempId, data.id)
+  guardarProgreso({ realId: data.id })
+  return { data }
+}
+
+async function enviarDescargaMercaderia(p, progreso, guardarProgreso) {
+  let regId = p.registroId
+  if (esIdProvisorio(regId)) {
+    regId = idReal(regId)
+    if (!regId) {
+      const itReg = verCola().find(it => it.tipo === 'mercaderia-registro' && it.payload.tempId === p.registroId)
+      if (itReg && !itReg.error) throw { error: { message: 'Failed to fetch (esperando el registro del campo)' } }
+      throw { error: { message: 'No se pudo crear el registro del campo de esta descarga. Revisá primero ese error.' } }
+    }
+  }
+  if (!progreso.descargaId) {
+    const { data, error } = await supabase.from('descargas_mercaderia').insert({ ...p.fila, registro_id: regId }).select('id').single()
+    if (error) throw { error }
+    guardarProgreso({ descargaId: data.id })
+  }
+  if (!p.esPropio || progreso.cosechaSumada) return {}
+  // Campo propio: se suma a la cosecha del destino (se crea sola la primera
+  // vez). El registro se lee de nuevo de la base porque otra descarga puede
+  // haber creado la cosecha mientras esta esperaba.
+  const { data: reg, error: errReg } = await supabase.from('registros_mercaderia').select('*').eq('id', regId).single()
+  siEsDeRedCortar(errReg)
+  if (errReg) throw { error: { message: 'La descarga se guardó, pero no se pudo sumar a la cosecha: ' + errReg.message } }
+  const { data: camposReg } = await supabase.from('campos').select('id, nombre').eq('id', reg.campo_id)
+  const res = await obtenerOCrearCosecha(reg, p.destino, camposReg || [])
+  siEsDeRedCortar(res.error)
+  if (res.error) throw { error: { message: 'La descarga se guardó, pero no se pudo preparar la cosecha: ' + res.error.message } }
+  const { data: cos, error: errCos } = await supabase.from('cosechas').select('kg_totales').eq('id', res.id).single()
+  siEsDeRedCortar(errCos)
+  if (errCos) throw { error: { message: 'La descarga se guardó, pero no se pudo leer la cosecha: ' + errCos.message } }
+  const { error: errUpd } = await supabase.from('cosechas').update({ kg_totales: (parseFloat(cos?.kg_totales) || 0) + p.kg }).eq('id', res.id)
+  siEsDeRedCortar(errUpd)
+  if (errUpd) throw { error: { message: 'La descarga se guardó, pero no se pudo sumar a la cosecha: ' + errUpd.message } }
+  guardarProgreso({ cosechaSumada: true })
+  return {}
+}
+registrarProcesador('mercaderia-registro', enviarRegistroMercaderia)
+registrarProcesador('mercaderia-descarga', enviarDescargaMercaderia)
+
 export default function Servicios({ usuario, mobile, nav }) {
   const [tab, setTab] = useState('servicios')
   const [loading, setLoading] = useState(true)
@@ -331,14 +382,16 @@ export default function Servicios({ usuario, mobile, nav }) {
   const [editSvcM, setEditSvcM] = useState({})
   // Modo sin conexión (celular): cargas pendientes de envío y datos guardados
   const online = useOnline()
-  const colaServicios = useCola('servicio')
+  const colaTodo = useCola()
+  const colaServicios = colaTodo.filter(it => it.tipo === 'servicio')
+  const colaMercaderia = colaTodo.filter(it => it.tipo.startsWith('mercaderia'))
   const [datosDeCacheM, setDatosDeCacheM] = useState(null) // fecha de la copia guardada, si se está usando
   // Cuando la cola se achica (se mandaron pendientes), recargar la lista
-  const largoColaRef = useRef(colaServicios.length)
+  const largoColaRef = useRef(colaTodo.length)
   useEffect(() => {
-    if (mobile && colaServicios.length < largoColaRef.current) cargar()
-    largoColaRef.current = colaServicios.length
-  }, [colaServicios.length])
+    if (mobile && colaTodo.length < largoColaRef.current) cargar()
+    largoColaRef.current = colaTodo.length
+  }, [colaTodo.length])
 
   // Filtros
   const [filtros, setFiltros] = useState({ campania: '', cliente: '', labor: '', cultivo: '', tipo: '', estado: '', empleado: '' })
@@ -416,6 +469,7 @@ export default function Servicios({ usuario, mobile, nav }) {
     const d = c.datos
     setCampanas(d.campanas || []); setEmpleados(d.empleados || []); setContactos(d.contactos || [])
     setCampos(d.campos || []); setStockAgro(d.stockAgro || []); setServicios(d.servicios || [])
+    setRegistros(d.registros || []); setDescargasReg(prev => ({ ...(d.descargas || {}), ...prev }))
     setDatosDeCacheM(c.t)
     setLoading(false)
   }
@@ -454,6 +508,24 @@ export default function Servicios({ usuario, mobile, nav }) {
       for (const c of incompletas || []) { const p = pares.find(x => x[0] === c.id); if (p) await completarCosecha(c.id, p[2], p[1], cps || []) }
     })()
     setStockAgro(sa || [])
+    // Mercadería en el celular: se traen de una vez los camiones/bolsas de los
+    // registros a la vista (así los totales se ven sin abrir cada uno, y
+    // quedan guardados para cuando no haya señal)
+    let descMapa = null
+    if (mobile && regs) {
+      const visibles = regs.filter(r => !r.archivado && !r.oculto_movil).map(r => r.id)
+      if (visibles.length) {
+        const { data: dd, error: errDd } = await supabase.from('descargas_mercaderia').select('*').in('registro_id', visibles).order('creado_en')
+        if (!errDd) {
+          descMapa = {}
+          visibles.forEach(id => { descMapa[id] = [] })
+          ;(dd || []).forEach(d => { descMapa[d.registro_id].push(d) })
+          setDescargasReg(prev => ({ ...prev, ...descMapa }))
+        }
+      } else descMapa = {}
+      // Si se estaba mirando un campo creado sin señal y ya se envió, pasar al real
+      setRegistroActivoM(prev => prev && esIdProvisorio(prev.id) && idReal(prev.id) ? (regs.find(r => r.id === idReal(prev.id)) || prev) : prev)
+    }
     // Guardar en el celular lo necesario para cargar servicios sin señal
     if (mobile && s && cps) {
       const lim = new Date(); lim.setDate(lim.getDate() - 60)
@@ -463,6 +535,8 @@ export default function Servicios({ usuario, mobile, nav }) {
         contactos: (ct || []).filter(esClienteServicios).map(c => ({ id: c.id, nombre: c.nombre, tipos: c.tipos, tipo: c.tipo, actividades: c.actividades })),
         campos: cps || [], stockAgro: sa || [],
         servicios: (s || []).filter(x => (x.fecha || '').slice(0, 10) >= limStr),
+        registros: (regs || []).filter(r => !r.archivado && !r.oculto_movil),
+        descargas: descMapa || leerCache('servicios-movil')?.datos?.descargas || {},
       })
     }
     // Cargar config mano de obra
@@ -532,7 +606,10 @@ export default function Servicios({ usuario, mobile, nav }) {
   }
 
   async function cargarDescargasReg(regId) {
-    const { data } = await supabase.from('descargas_mercaderia').select('*').eq('registro_id', regId).order('creado_en')
+    // Sin señal, o un campo creado sin señal: se queda con lo que ya hay
+    if (esIdProvisorio(regId) || (mobile && sinSenal())) return
+    const { data, error } = await conTiempo(supabase.from('descargas_mercaderia').select('*').eq('registro_id', regId).order('creado_en'), 8000, { data: null, error: { message: 'timeout' } })
+    if (error) return
     setDescargasReg(prev => ({ ...prev, [regId]: data || [] }))
   }
 
@@ -925,24 +1002,47 @@ export default function Servicios({ usuario, mobile, nav }) {
       if (!quedaronPendientes) await cargar()
     }
 
+    // Registros de mercadería a la vista: los creados sin señal (todavía en el
+    // celular) primero, después los de la base
+    const registrosPendientesM = colaMercaderia.filter(it => it.tipo === 'mercaderia-registro' && !it.progreso?.realId)
+      .map(it => ({ ...it.payload.fila, id: it.payload.tempId, pendiente: true, errorEnvio: it.error, itemId: it.id }))
+    const registrosM = [...registrosPendientesM, ...registros.filter(reg => !reg.archivado && !reg.oculto_movil)]
+    // Camiones/bolsas de un registro que todavía están en el celular
+    const descargasPendientesM = regId => colaMercaderia
+      .filter(it => it.tipo === 'mercaderia-descarga' && !it.progreso?.descargaId && (it.payload.registroId === regId || idReal(it.payload.registroId) === regId))
+      .map(it => ({ ...it.payload.fila, id: it.id, pendiente: true, errorEnvio: it.error }))
+
     async function guardarRegistroMercaderiaM() {
       if (formRegM.es_propio && !formRegM.campo_id) { alert('Elegí el campo'); return }
       if (!formRegM.es_propio && !formRegM.campo) { alert('Ingresá el campo'); return }
       setGuardandoRegM(true)
       // Ya no se crea la cosecha acá — recién se sabe el destino (bolsa
       // propia o acopio) cuando se carga el primer camión, así que la
-      // cosecha se crea sola en ese momento (ver guardarDescargaM).
-      const { data, error } = await supabase.from('registros_mercaderia').insert({
+      // cosecha se crea sola en ese momento (ver enviarDescargaMercaderia).
+      const fila = {
         campo: formRegM.es_propio ? (campos.find(c => String(c.id) === String(formRegM.campo_id))?.nombre || formRegM.campo) : formRegM.campo,
         cliente: formRegM.cliente || null,
         nro_lote: formRegM.nro_lote || null, cultivo: formRegM.cultivo || null,
         fecha: formRegM.fecha || null,
         es_propio: formRegM.es_propio, campo_id: formRegM.es_propio ? parseInt(formRegM.campo_id) : null,
-      }).select().single()
-      if (error) { alert('Error: ' + error.message); setGuardandoRegM(false); return }
-      setRegistros(prev => [data, ...prev])
-      setRegistroActivoM(data)
-      setDescargasReg(prev => ({ ...prev, [data.id]: [] }))
+      }
+      const tempId = nuevoIdProvisorio()
+      const id = encolar('mercaderia-registro', { tempId, fila }, `Nuevo campo: ${fila.campo}${fila.nro_lote ? ' · ' + fila.nro_lote : ''} · ${fila.cultivo || ''}`)
+      const r = await procesarCola(id)
+      const err = r.conError.find(e => e.id === id)
+      if (err) { descartarItem(id); alert('Error: ' + err.error); setGuardandoRegM(false); return }
+      const enviado = r.enviados.find(e => e.id === id)
+      if (enviado?.data) {
+        const data = enviado.data
+        setRegistros(prev => [data, ...prev])
+        setRegistroActivoM(data)
+        setDescargasReg(prev => ({ ...prev, [data.id]: [] }))
+      } else {
+        // Sin señal: queda en el celular con id provisorio y ya se le pueden
+        // cargar camiones
+        setRegistroActivoM({ ...fila, id: tempId, pendiente: true })
+        setDescargasReg(prev => ({ ...prev, [tempId]: [] }))
+      }
       setShowFormRegM(false)
       setFormRegM({ campo: '', cliente: '', nro_lote: '', cultivo: 'Maíz', fecha: hoyLocal(), es_propio: false, campo_id: '' })
       setGuardandoRegM(false)
@@ -950,37 +1050,35 @@ export default function Servicios({ usuario, mobile, nav }) {
 
     async function guardarDescargaM(regId) {
       if (!formDescM.kg) { alert('Ingresá los kg'); return }
-      if (formDescM.tipo === 'camion' && registros.find(r => r.id === regId)?.es_propio && !formDescM.destino) { alert('¿A dónde va este camión — acopio o silo bolsa propio?'); return }
+      const registroActual = registrosM.find(r => r.id === regId)
+      if (formDescM.tipo === 'camion' && registroActual?.es_propio && !formDescM.destino) { alert('¿A dónde va este camión — acopio o silo bolsa propio?'); return }
       setGuardandoDescM(true)
       const kgNum = parseFloat(formDescM.kg)
       // Bolsa siempre es bolsa propia. Camión puede ir a cualquiera de los
       // dos, según lo que Brian elija. "Otro" (pesadas manuales, etc.) se
       // asume bolsa propia por defecto.
       const destino = formDescM.tipo === 'camion' ? formDescM.destino : 'bolsa_propia'
-      const { error } = await supabase.from('descargas_mercaderia').insert({
-        registro_id: regId, fecha: formDescM.fecha, tipo: formDescM.tipo,
+      const fila = {
+        fecha: formDescM.fecha, tipo: formDescM.tipo,
         patente: formDescM.tipo === 'camion' ? (formDescM.patente.trim() || null) : null,
         kg: kgNum, destino: formDescM.tipo === 'camion' ? destino : null,
         observaciones: formDescM.tipo !== 'camion' ? (formDescM.observaciones || null) : null,
         registrado_por: usuario?.id,
-      })
-      if (error) { alert('Error al guardar la descarga: ' + error.message); setGuardandoDescM(false); return }
-      // Si el registro es de campo propio, se suma a la cosecha que
-      // corresponda según el destino — se crea sola la primera vez que
-      // hace falta, sin tener que ir a Agricultura a cargarla.
-      const registroActual = registros.find(r => r.id === regId)
-      if (registroActual?.es_propio) {
-        const { id: cosechaId, error: errCos, registro: regActualizado } = await obtenerOCrearCosecha(registroActual, destino, campos)
-        if (errCos) { alert('Error al preparar la cosecha: ' + errCos.message); setGuardandoDescM(false); return }
-        if (regActualizado) setRegistros(prev => prev.map(r => r.id === regId ? regActualizado : r))
-        const { data: cos } = await supabase.from('cosechas').select('kg_totales').eq('id', cosechaId).single()
-        await supabase.from('cosechas').update({ kg_totales: (parseFloat(cos?.kg_totales) || 0) + kgNum }).eq('id', cosechaId)
       }
+      const resumen = `${formDescM.tipo === 'camion' ? '🚛 ' + (fila.patente || 'Camión') : formDescM.tipo === 'bolsa' ? '🌾 Bolsa' : '📦 Otro'} · ${kgNum.toLocaleString('es-AR')} kg · ${registroActual?.campo || ''}`
+      const id = encolar('mercaderia-descarga', { registroId: regId, fila, destino, kg: kgNum, esPropio: !!registroActual?.es_propio }, resumen)
+      const r = await procesarCola(id)
+      const err = r.conError.find(e => e.id === id)
+      if (err) {
+        if (err.sinNadaGuardado) { descartarItem(id); alert('Error al guardar la descarga: ' + err.error); setGuardandoDescM(false); return }
+        alert(err.error) // la descarga quedó guardada; falló sumarla a la cosecha (queda en la lista para reintentar)
+      }
+      const enviado = r.enviados.some(e => e.id === id)
       setFormDescM({ tipo: 'camion', patente: '', kg: '', observaciones: '', fecha: hoyLocal(), destino: '' })
       setGuardandoDescM(false)
-      await cargarDescargasReg(regId)
-      setOkM('descarga')
-      setTimeout(() => setOkM(''), 1500)
+      if (enviado) await cargarDescargasReg(idReal(regId) || regId)
+      setOkM(enviado || err ? 'descarga' : 'descarga-offline')
+      setTimeout(() => setOkM(''), enviado ? 1500 : 3000)
     }
 
     return (
@@ -1265,7 +1363,13 @@ export default function Servicios({ usuario, mobile, nav }) {
             <div>
               {!online && (
                 <div style={{ background: CM.amberLight, border: `1px solid ${CM.amber}`, borderRadius: 10, padding: '10px 12px', marginBottom: '1rem', fontSize: 12, color: CM.amber }}>
-                  📴 Sin señal: Mercadería todavía necesita conexión para guardar. Anotá los camiones y cargalos cuando vuelva la señal.
+                  📴 Sin señal: podés cargar camiones y bolsas igual. Quedan guardados en el celular y se envían solos cuando vuelva la señal.
+                  {datosDeCacheM ? ` (Datos guardados el ${new Date(datosDeCacheM).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}.)` : ''}
+                </div>
+              )}
+              {okM === 'descarga-offline' && (
+                <div style={{ background: CM.amberLight, border: `1px solid ${CM.amber}`, borderRadius: 10, padding: '1rem', marginBottom: '1rem', textAlign: 'center', fontSize: 14, fontWeight: 600, color: CM.amber }}>
+                  📴 Descarga guardada en el celular — se envía sola cuando vuelva la señal
                 </div>
               )}
               {okM === 'descarga' && (
@@ -1317,11 +1421,12 @@ export default function Servicios({ usuario, mobile, nav }) {
                   </button>
                 </div>
               )}
-              {registros.length === 0 && !showFormRegM && (
+              {registrosM.length === 0 && !showFormRegM && (
                 <div style={{ textAlign: 'center', color: CM.muted, padding: '2rem', fontSize: 14 }}>No hay registros. Creá uno con "+ Nuevo campo".</div>
               )}
-              {registros.filter(reg => !reg.archivado && !reg.oculto_movil).map(reg => {
-                const desc = descargasReg[reg.id] || []
+              {registrosM.map(reg => {
+                const descPend = descargasPendientesM(reg.id)
+                const desc = [...(descargasReg[reg.id] || []), ...descPend]
                 const kgCamion = desc.filter(d => d.tipo === 'camion').reduce((a, d) => a + (d.kg || 0), 0)
                 const kgBolsa = desc.filter(d => d.tipo === 'bolsa').reduce((a, d) => a + (d.kg || 0), 0)
                 const kgOtro = desc.filter(d => d.tipo === 'otro').reduce((a, d) => a + (d.kg || 0), 0)
@@ -1334,7 +1439,20 @@ export default function Servicios({ usuario, mobile, nav }) {
                       await cargarDescargasReg(reg.id)
                       setRegistroActivoM(reg)
                     }}>
-                      <div style={{ fontWeight: 700, fontSize: 16 }}>{reg.campo}</div>
+                      <div style={{ fontWeight: 700, fontSize: 16 }}>
+                        {reg.campo}
+                        {reg.pendiente && <span style={{ marginLeft: 8, fontSize: 11, fontWeight: 600, color: reg.errorEnvio ? CM.red : CM.amber }}>{reg.errorEnvio ? '⚠ con error' : '⏳ sin enviar'}</span>}
+                        {descPend.length > 0 && <span style={{ marginLeft: 8, fontSize: 11, fontWeight: 600, color: CM.amber }}>⏳ {descPend.length} sin enviar</span>}
+                      </div>
+                      {reg.errorEnvio && (
+                        <div style={{ marginTop: 4 }} onClick={e => e.stopPropagation()}>
+                          <div style={{ fontSize: 12, color: CM.red }}>⚠ {reg.errorEnvio}</div>
+                          <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+                            <button onClick={() => { reintentarItem(reg.itemId); procesarCola(reg.itemId) }} style={{ flex: 1, padding: '7px', fontSize: 12, fontWeight: 600, background: CM.surface2, border: `1px solid ${CM.accent}`, color: CM.accent, borderRadius: 8, cursor: 'pointer' }}>Reintentar</button>
+                            <button onClick={() => { if (confirm('¿Descartar este campo y sus descargas sin enviar?')) { descargasPendientesM(reg.id).forEach(d => descartarItem(d.id)); descartarItem(reg.itemId) } }} style={{ flex: 1, padding: '7px', fontSize: 12, background: 'transparent', border: `1px solid ${CM.red}`, color: CM.red, borderRadius: 8, cursor: 'pointer' }}>Descartar</button>
+                          </div>
+                        </div>
+                      )}
                       <div style={{ fontSize: 12, color: CM.muted, marginTop: 2 }}>{reg.cliente || '—'} · {reg.nro_lote || 'Sin lote'} · {reg.cultivo}</div>
                       {kgTotal > 0 && (
                         <div style={{ marginTop: 8, display: 'flex', gap: 10, fontSize: 12, flexWrap: 'wrap' }}>
@@ -1352,7 +1470,23 @@ export default function Servicios({ usuario, mobile, nav }) {
                           <div style={{ marginBottom: 16 }}>
                             {desc.map(d => (
                               <div key={d.id} style={{ padding: '8px 0', borderBottom: `1px solid ${CM.border}` }}>
-                                {editandoDescIdM !== d.id ? (
+                                {d.pendiente ? (
+                                  <div>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                      <div>
+                                        <span style={{ fontSize: 11, fontWeight: 600, color: d.errorEnvio ? CM.red : CM.amber }}>{d.errorEnvio ? '⚠' : '⏳'} {d.tipo === 'camion' ? '🚛' : d.tipo === 'bolsa' ? '🌾' : '📦'} {d.tipo}</span>
+                                        {(d.patente || d.observaciones) && <span style={{ fontSize: 12, color: CM.muted, marginLeft: 8 }}>{d.patente || d.observaciones}</span>}
+                                      </div>
+                                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                        <span style={{ fontFamily: CM.mono, fontWeight: 700, fontSize: 14, color: CM.amber }}>{(d.kg || 0).toLocaleString('es-AR')} kg</span>
+                                        {d.errorEnvio && <button onClick={() => { reintentarItem(d.id); procesarCola(d.id) }} style={{ padding: '4px 8px', fontSize: 12, background: 'transparent', border: `1px solid ${CM.accent}`, color: CM.accent, borderRadius: 6, cursor: 'pointer' }}>↻</button>}
+                                        <button onClick={() => { if (confirm('¿Quitar esta descarga? Todavía no se envió, así que no se va a guardar.')) descartarItem(d.id) }}
+                                          style={{ padding: '4px 8px', fontSize: 12, background: '#3D1A1A', border: `1px solid ${CM.red}`, color: CM.red, borderRadius: 6, cursor: 'pointer' }}>🗑</button>
+                                      </div>
+                                    </div>
+                                    <div style={{ fontSize: 11, color: d.errorEnvio ? CM.red : CM.amber, marginTop: 3 }}>{d.errorEnvio ? d.errorEnvio : 'Sin enviar — se manda sola con señal'}</div>
+                                  </div>
+                                ) : editandoDescIdM !== d.id ? (
                                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                                     <div>
                                       <span style={{ padding: '2px 7px', borderRadius: 4, fontSize: 11, fontWeight: 600, background: d.tipo === 'camion' ? '#1A3D6B44' : d.tipo === 'bolsa' ? '#1E5C2E44' : '#7A450044', color: d.tipo === 'camion' ? CM.accent : d.tipo === 'bolsa' ? CM.green : CM.amber }}>
@@ -1362,9 +1496,10 @@ export default function Servicios({ usuario, mobile, nav }) {
                                     </div>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                                       <span style={{ fontFamily: CM.mono, fontWeight: 700, fontSize: 14 }}>{(d.kg || 0).toLocaleString('es-AR')} kg</span>
-                                      <button onClick={() => { setEditandoDescIdM(d.id); setEditDescKgM(String(d.kg || '')); setEditDescPatenteM(d.patente || d.observaciones || '') }}
+                                      <button onClick={() => { if (navigator.onLine === false) { alert('Sin señal: para corregir una descarga ya enviada hace falta conexión.'); return } setEditandoDescIdM(d.id); setEditDescKgM(String(d.kg || '')); setEditDescPatenteM(d.patente || d.observaciones || '') }}
                                         style={{ padding: '4px 8px', fontSize: 12, background: 'transparent', border: `1px solid ${CM.border}`, color: CM.muted, borderRadius: 6, cursor: 'pointer' }}>✏</button>
                                       <button onClick={async () => {
+                                        if (navigator.onLine === false) { alert('Sin señal: para borrar una descarga ya enviada hace falta conexión.'); return }
                                         if (!confirm('¿Eliminar esta descarga?')) return
                                         await supabase.from('descargas_mercaderia').delete().eq('id', d.id)
                                         const cosechaAfectada = d.destino === 'acopio' ? reg.cosecha_id_acopio : reg.cosecha_id

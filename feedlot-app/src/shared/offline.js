@@ -74,6 +74,21 @@ export function encolar(tipo, payload, resumen) {
   return id
 }
 export function verCola() { return leerCola() }
+
+// ── Ids provisorios ─────────────────────────────────────────────────────────
+// Algo creado sin señal (ej. un registro de mercadería) todavía no tiene id
+// en la base: se le da uno provisorio ('tmp-...') y lo que se cargue colgado
+// de él (los camiones) lo usa. Al enviarse, se anota cuál es el id real.
+const CLAVE_IDS = 'ids-offline'
+export const esIdProvisorio = id => String(id || '').startsWith('tmp-')
+export function nuevoIdProvisorio() { return 'tmp-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6) }
+export function guardarIdReal(tmp, real) {
+  try { const m = JSON.parse(localStorage.getItem(CLAVE_IDS) || '{}'); m[tmp] = real; localStorage.setItem(CLAVE_IDS, JSON.stringify(m)) } catch (e) { /* nada */ }
+}
+export function idReal(id) {
+  if (!esIdProvisorio(id)) return id
+  try { return JSON.parse(localStorage.getItem(CLAVE_IDS) || '{}')[id] || null } catch (e) { return null }
+}
 export function descartarItem(id) { escribirCola(leerCola().filter(it => it.id !== id)) }
 export function reintentarItem(id) { actualizarItem(id, { error: null }) }
 
@@ -107,7 +122,7 @@ export function procesarCola(soloId) {
         try {
           const r = await fn(item.payload, progreso, guardarProgreso)
           descartarItem(item.id)
-          res.enviados.push({ ...item, aviso: r?.aviso || null })
+          res.enviados.push({ ...item, aviso: r?.aviso || null, data: r?.data || null })
         } catch (e) {
           const error = e?.error || e
           if (esErrorDeRed(error)) break // sin señal de nuevo: se sigue después, desde donde quedó
