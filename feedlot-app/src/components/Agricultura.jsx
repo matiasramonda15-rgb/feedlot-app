@@ -122,7 +122,7 @@ function Card({ children, titulo, style = {} }) {
 const CULTIVOS = ['Soja', 'Maiz', 'Trigo', 'Alfalfa', 'Girasol', 'Sorgo', 'Otro']
 // Labores en las que el personal cobra un % aparte (Mano de obra en Servicios)
 const LABORES_CON_MANO_OBRA = ['Siembra', 'Cosecha']
-const TIPOS_ORDEN = ['Siembra', 'Pulverizacion', 'Fertilizacion', 'Cosecha', 'Labranza', 'Volteo', 'Rastrillado', 'Confeccion de rollo', 'Confeccion de silo', 'Otro']
+const TIPOS_ORDEN = ['Siembra', 'Pulverizacion', 'Fertilizacion', 'Voleo', 'Cosecha', 'Labranza', 'Volteo', 'Rastrillado', 'Confeccion de rollo', 'Confeccion de silo', 'Otro']
 // Qué productos del stock se ofrecen según el tipo de orden:
 //  - Siembra: semillas y fertilizantes.
 //  - Pulverización: todo menos semillas, fertilizantes y silobolsas
