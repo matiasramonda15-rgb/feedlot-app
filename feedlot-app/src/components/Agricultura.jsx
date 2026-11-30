@@ -1940,6 +1940,34 @@ function TabOrdenes({ ordenes, campos, campanas, campanaActiva, stockAgro, carga
   // orden. Queda emitida: el stock se descuenta recién al marcarla realizada.
   const [editandoOrden, setEditandoOrden] = useBorrador('agro-orden-editando', null) // se guarda con el borrador del formulario: si se recarga la página, sigue editando la misma orden
   const formOrdenVacio = () => ({ campo_ids: [], campana_id: campanaActiva?.id || '', tipo: '', fecha: hoyLocal(), descripcion: '', proveedor: '', es_propia: false, lote_ids: [], ha_por_destino: {}, guardar_ha_trabajables: true, superficie_ha: '', productos: [], gastos_propios: [], costo_total: '', costo_ha: '', observaciones: '', usa_maquinaria_servicios: false, cantidad_rollos: '', emitir: false, caldo_l_ha: '', capacidad_tanque_l: '', empleado1: '', empleado2: '' })
+
+  // ── Stock libre: lo que queda después de las órdenes EMITIDAS ──
+  // El stock físico se descuenta recién al marcar ✓ Realizada, así que si se
+  // emiten varias órdenes del mismo producto el stock "parece" alcanzar para
+  // todas. Acá se resta lo que ya tienen reservado las OTRAS órdenes emitidas
+  // (no la que se está editando, ni lo que pone el contratista).
+  function reservadoOtrasOrdenes(prodId) {
+    return ordenes.filter(o => o.estado === 'emitida' && o.id !== editandoOrden?.id)
+      .flatMap(o => o.productos || [])
+      .filter(p => String(p.id) === String(prodId) && !p.aporta_contratista)
+      .reduce((t, p) => t + (parseFloat(p.total) || 0), 0)
+  }
+  function libreDespuesDeOrdenes(item) {
+    if (!item) return null
+    return (parseFloat(item.cantidad) || 0) - reservadoOtrasOrdenes(item.id)
+  }
+  // Productos de la orden que no alcanzan con lo libre → texto para avisar
+  function avisoFaltantesStock() {
+    const faltan = (form.productos || []).filter(p => p.id && !p.aporta_contratista).map(p => {
+      const item = stockAgro.find(s => String(s.id) === String(p.id))
+      const total = parseFloat(p.total) || ((parseFloat(p.dosis) || 0) * (supProd || 0))
+      const libre = libreDespuesDeOrdenes(item)
+      if (!item || libre == null || total <= libre + 0.001) return null
+      const reservado = reservadoOtrasOrdenes(item.id)
+      return `• ${item.insumo}: esta orden usa ${total.toLocaleString('es-AR', { maximumFractionDigits: 2 })} ${item.unidad}; stock ${(parseFloat(item.cantidad) || 0).toLocaleString('es-AR', { maximumFractionDigits: 1 })}${reservado ? ` − ${reservado.toLocaleString('es-AR', { maximumFractionDigits: 1 })} reservado en otras órdenes emitidas` : ''} = ${libre.toLocaleString('es-AR', { maximumFractionDigits: 1 })} libre → faltan ${(total - libre).toLocaleString('es-AR', { maximumFractionDigits: 1 })}`
+    }).filter(Boolean)
+    return faltan.length ? faltan.join('\n') : null
+  }
   function editarOrden(o) {
     const str = v => v != null ? String(v) : ''
     setEditandoOrden(o)
@@ -1967,6 +1995,7 @@ function TabOrdenes({ ordenes, campos, campanas, campanaActiva, stockAgro, carga
     const o = editandoOrden
     if (!form.tipo) { alert('Elegí el tipo de trabajo'); return }
     if (destinos.length !== 1) { alert('Al editar, la orden tiene que quedar en UN solo campo o lote. Si el trabajo también va en otro campo/lote, cargá una orden nueva para ese.'); return }
+    { const faltan = avisoFaltantesStock(); if (faltan && !confirm(`⚠ No alcanza el stock libre (contando las otras órdenes emitidas que todavía no se hicieron):\n\n${faltan}\n\n¿Guardar los cambios igual?`)) return }
     const repetidos = [...new Set((form.productos || []).filter(p => p.id).map(p => String(p.id)).filter((id, i, arr) => arr.indexOf(id) !== i))]
     if (repetidos.length) {
       const nombres = repetidos.map(id => stockAgro.find(x => String(x.id) === id)?.insumo || 'un producto').join(', ')
@@ -2025,6 +2054,7 @@ function TabOrdenes({ ordenes, campos, campanas, campanaActiva, stockAgro, carga
     }
     // ¿Ya hay una orden del mismo tipo en ese campo/lote con fecha cercana?
     if (!(await confirmarSiHayOrdenParecida(supabase, { tipo: form.tipo, fecha: form.fecha, destinos: destinos.map(d => ({ campoId: d.campoId, loteId: d.lote?.id || null })), campos }))) return
+    { const faltan = avisoFaltantesStock(); if (faltan && !confirm(`⚠ No alcanza el stock libre (contando las órdenes emitidas que todavía no se hicieron):\n\n${faltan}\n\n¿Guardar la orden igual?`)) return }
     setGuardando(true)
     // Costo de la labor: el total si se cargó; si no, costo/ha × hectáreas
     // (antes, con solo el costo/ha la orden quedaba sin costo y no se
@@ -2420,7 +2450,9 @@ function TabOrdenes({ ordenes, campos, campanas, campanaActiva, stockAgro, carga
               ? (supProd ? Math.round(dosis * supProd * 100) / 100 : 0)
               : (parseFloat(p.total) || 0)
             const dosisCalculada = modo === 'total' && supProd ? redondearDosis(totalUsado / supProd, item) : dosis
-            const alcanza = item ? (item.cantidad || 0) >= totalUsado : true
+            const libreM = p.aporta_contratista ? null : libreDespuesDeOrdenes(item)
+            const reservadoM = item ? reservadoOtrasOrdenes(item.id) : 0
+            const alcanza = libreM == null ? true : libreM >= totalUsado - 0.001
             return (
               <div key={idx} style={{ background: CM.surface, border: `1px solid ${CM.border}`, borderRadius: 10, padding: '.85rem', marginBottom: 8 }}>
                 <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
@@ -2430,7 +2462,7 @@ function TabOrdenes({ ordenes, campos, campanas, campanaActiva, stockAgro, carga
                   }}
                     style={{ flex: 1, background: CM.surface2, border: `1px solid ${CM.border}`, borderRadius: 6, padding: '9px 10px', fontSize: 13, color: CM.text, fontFamily: CM.sans }}>
                     <option value="">— Insumo —</option>
-                    {productosParaOrden(stockAgro, form.tipo, p.id).map(s => <option key={s.id} value={s.id}>{s.insumo}{textoPresentacion(s) ? ` · ${textoPresentacion(s)}` : ''} ({(s.cantidad||0).toLocaleString('es-AR')} {s.unidad} en stock)</option>)}
+                    {productosParaOrden(stockAgro, form.tipo, p.id).map(s => <option key={s.id} value={s.id}>{s.insumo}{textoPresentacion(s) ? ` · ${textoPresentacion(s)}` : ''} ({(s.cantidad||0).toLocaleString('es-AR')} {s.unidad} en stock{reservadoOtrasOrdenes(s.id) ? ` · libre ${libreDespuesDeOrdenes(s).toLocaleString('es-AR', { maximumFractionDigits: 1 })}` : ''})</option>)}
                   </SelectBuscable>
                   <button onClick={() => removeProducto(idx)} style={{ background: 'none', border: 'none', color: CM.red, fontSize: 16, cursor: 'pointer', padding: '0 6px' }}>✕</button>
                 </div>
@@ -2474,7 +2506,13 @@ function TabOrdenes({ ordenes, campos, campanas, campanaActiva, stockAgro, carga
                   setModoProductoM({ ...modoProductoM, [idx]: 'total' })
                   updProducto(idx, { total: String(t), dosis: supProd ? String(redondearDosis(t / supProd, item)) : p.dosis, dosis_exacta: supProd ? t / supProd : null, ancla: 'total' })
                 }} />}
-                {!alcanza && <div style={{ fontSize: 11, color: CM.red, marginTop: 6 }}>⚠ Stock insuficiente (hay {(item?.cantidad||0).toLocaleString('es-AR')} {item?.unidad})</div>}
+                {libreM != null && totalUsado > 0 && (
+                  <div style={{ fontSize: 11, color: alcanza ? CM.muted : CM.red, fontWeight: alcanza ? 400 : 600, marginTop: 6 }}>
+                    {alcanza ? '' : '⚠ '}Stock {(parseFloat(item.cantidad) || 0).toLocaleString('es-AR', { maximumFractionDigits: 1 })}
+                    {reservadoM > 0 ? ` − ${reservadoM.toLocaleString('es-AR', { maximumFractionDigits: 1 })} en otras órdenes emitidas` : ''}
+                    {` → después de esta te quedan ${(libreM - totalUsado).toLocaleString('es-AR', { maximumFractionDigits: 1 })} ${item.unidad}`}
+                  </div>
+                )}
               </div>
             )
           })}
@@ -2695,7 +2733,7 @@ function TabOrdenes({ ordenes, campos, campanas, campanaActiva, stockAgro, carga
                       <div><Label>Producto</Label>
                         <SelectBuscable value={p.id} onChange={e => { const s = stockAgro.find(x => x.id === parseInt(e.target.value)); updProducto(idx, { id: e.target.value, unidad: s?.unidad || '' }) }} style={inputStyle}>
                           <option value="">— Seleccioná —</option>
-                          {productosParaOrden(stockAgro, form.tipo, p.id).map(s => <option key={s.id} value={s.id}>{s.insumo}{textoPresentacion(s) ? ` · ${textoPresentacion(s)}` : ''} ({s.cantidad?.toLocaleString('es-AR')} {s.unidad})</option>)}
+                          {productosParaOrden(stockAgro, form.tipo, p.id).map(s => <option key={s.id} value={s.id}>{s.insumo}{textoPresentacion(s) ? ` · ${textoPresentacion(s)}` : ''} ({s.cantidad?.toLocaleString('es-AR')} {s.unidad}{reservadoOtrasOrdenes(s.id) ? ` · libre ${libreDespuesDeOrdenes(s).toLocaleString('es-AR', { maximumFractionDigits: 1 })}` : ''})</option>)}
                         </SelectBuscable>
                         {p.auto_cura && <div style={{ fontSize: 10, color: S.green, marginTop: 3 }}>🔗 Automático: {kgSemillaDeProductos(form.productos, stockAgro).toLocaleString('es-AR')} kg de semilla ÷ {(parseFloat(item?.kg_semilla_por_unidad) || 0).toLocaleString('es-AR')} kg por {item?.unidad === 'dosis' ? 'dosis' : 'unidad'}</div>}
                       </div>
@@ -2724,6 +2762,16 @@ function TabOrdenes({ ordenes, campos, campanas, campanaActiva, stockAgro, carga
                           style={{ ...inputStyle, fontFamily: 'monospace', fontWeight: 600, color: S.green }}
                           placeholder={supProd ? `ej. ${supProd}` : '—'} />
                         {!p.auto_cura && !p.aporta_contratista && <BotonesEnvaseCerrado total={totalUso} item={item} C={{ accent: S.accent, border: S.border, ok: S.green }} onSet={t => updProducto(idx, { total: String(t), dosis: supProd ? String(redondearDosis(t / supProd, item)) : p.dosis, dosis_exacta: supProd ? t / supProd : null, ancla: 'total' })} />}
+                        {item && !p.aporta_contratista && totalUso > 0 && (() => {
+                          const reservado = reservadoOtrasOrdenes(item.id)
+                          const queda = libreDespuesDeOrdenes(item) - totalUso
+                          const falta = queda < -0.001
+                          return <div title="Stock actual menos lo reservado por otras órdenes emitidas (todavía sin hacer) y menos esta orden"
+                            style={{ fontSize: 10, marginTop: 3, color: falta ? S.red : S.muted, fontWeight: falta ? 700 : 400 }}>
+                            {falta ? '⚠ Faltan ' + (-queda).toLocaleString('es-AR', { maximumFractionDigits: 1 }) : 'Te quedan ' + queda.toLocaleString('es-AR', { maximumFractionDigits: 1 })} {item.unidad}
+                            {reservado > 0 ? ` (stock ${(parseFloat(item.cantidad) || 0).toLocaleString('es-AR', { maximumFractionDigits: 1 })} − ${reservado.toLocaleString('es-AR', { maximumFractionDigits: 1 })} en otras órdenes)` : ''}
+                          </div>
+                        })()}
                       </div>
                       <button onClick={() => removeProducto(idx)} style={{ padding: '7px 10px', fontSize: 11, background: S.redLight, border: '1px solid #F09595', color: S.red, borderRadius: 5, cursor: 'pointer', marginBottom: 2 }}>✕</button>
                     </div>
