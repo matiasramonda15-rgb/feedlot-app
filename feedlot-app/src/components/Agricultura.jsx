@@ -6145,14 +6145,20 @@ function TabStockAgro({ stock, ingresos, contactos, cargar, usuario, mobile, nav
         <div style={{ border: `1px solid ${S.border}`, borderRadius: 8, overflow: 'hidden' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
             <thead><tr style={{ background: S.bg }}>
-              {['Insumo', 'Tipo', 'Stock', 'Unidad', 'Precio s/IVA', 'Mínimo', 'Estado', ''].map(h => (
+              {['Insumo', 'Tipo', 'Stock', 'Comprometido', 'Libre', 'Unidad', 'Precio s/IVA', 'Mínimo', 'Estado', ''].map(h => (
                 <th key={h} style={{ padding: '8px 12px', textAlign: 'left', fontWeight: 600, color: S.muted, fontSize: 10, textTransform: 'uppercase', borderBottom: `1px solid ${S.border}` }}>{h}</th>
               ))}
             </tr></thead>
             <tbody>
-              {stock.filter(s => !filtroTipoStock || s.tipo === filtroTipoStock).length === 0 && <tr><td colSpan={8} style={{ padding: '2rem', textAlign: 'center', color: S.hint }}>No hay insumos cargados.</td></tr>}
+              {stock.filter(s => !filtroTipoStock || s.tipo === filtroTipoStock).length === 0 && <tr><td colSpan={10} style={{ padding: '2rem', textAlign: 'center', color: S.hint }}>No hay insumos cargados.</td></tr>}
               {stock.filter(s => !filtroTipoStock || s.tipo === filtroTipoStock).map(s => {
-                const bajo = s.minimo_stock > 0 && s.cantidad <= s.minimo_stock
+                // Comprometido = lo que piden las órdenes EMITIDAS (todavía sin hacer);
+                // Libre = stock − comprometido (lo que realmente queda para órdenes nuevas)
+                const ordenesReserva = ordenes.filter(o => o.estado === 'emitida' && (o.productos || []).some(p => String(p.id) === String(s.id) && !p.aporta_contratista))
+                const comprometido = ordenesReserva.flatMap(o => o.productos || []).filter(p => String(p.id) === String(s.id) && !p.aporta_contratista).reduce((t, p) => t + (parseFloat(p.total) || 0), 0)
+                const libre = (parseFloat(s.cantidad) || 0) - comprometido
+                const falta = libre < -0.001
+                const bajo = falta || (s.minimo_stock > 0 && libre <= s.minimo_stock)
                 return (
                   <React.Fragment key={s.id}>
                   <tr style={{ borderBottom: `1px solid ${S.border}`, background: bajo ? S.redLight : 'transparent' }}>
@@ -6161,13 +6167,15 @@ function TabStockAgro({ stock, ingresos, contactos, cargar, usuario, mobile, nav
                     <td style={{ padding: '8px 12px', fontFamily: 'monospace', fontWeight: 700, color: bajo ? S.red : S.green }}>
                       {s.cantidad?.toLocaleString('es-AR', s.dosis_chica ? {} : { maximumFractionDigits: 1 })}
                       {enPresentaciones(s.cantidad, s) && <div style={{ fontSize: 10, fontWeight: 400, color: S.muted }}>≈ {enPresentaciones(s.cantidad, s)}</div>}
-                      {(() => {
-                        // Reservado por órdenes emitidas (todavía no hechas)
-                        const reservado = ordenes.filter(o => o.estado === 'emitida').flatMap(o => o.productos || []).filter(p => String(p.id) === String(s.id) && !p.aporta_contratista).reduce((t, p) => t + (parseFloat(p.total) || 0), 0)
-                        if (!reservado) return null
-                        const libre = (parseFloat(s.cantidad) || 0) - reservado
-                        return <div style={{ fontSize: 10, fontWeight: 600, color: libre < 0 ? S.red : S.accent }}>reservado {reservado.toLocaleString('es-AR', { maximumFractionDigits: 1 })} · libre {libre.toLocaleString('es-AR', { maximumFractionDigits: 1 })}</div>
-                      })()}
+                    </td>
+                    <td style={{ padding: '8px 12px', fontFamily: 'monospace', color: comprometido ? S.accent : S.hint }}
+                      title={ordenesReserva.map(o => `#${o.id} ${o.campos?.nombre || ''} · ${(o.productos || []).filter(p => String(p.id) === String(s.id)).reduce((t, p) => t + (parseFloat(p.total) || 0), 0).toLocaleString('es-AR')} ${s.unidad}`).join('\n')}>
+                      {comprometido ? comprometido.toLocaleString('es-AR', { maximumFractionDigits: 1 }) : '—'}
+                      {comprometido > 0 && <div style={{ fontSize: 10, color: S.muted, fontFamily: "'IBM Plex Sans', sans-serif" }}>{ordenesReserva.length} {ordenesReserva.length === 1 ? 'orden' : 'órdenes'} emitida{ordenesReserva.length === 1 ? '' : 's'}</div>}
+                    </td>
+                    <td style={{ padding: '8px 12px', fontFamily: 'monospace', fontWeight: 700, fontSize: 14, color: falta ? S.red : bajo ? S.amber : S.green }}>
+                      {libre.toLocaleString('es-AR', s.dosis_chica ? {} : { maximumFractionDigits: 1 })}
+                      {!falta && enPresentaciones(libre, s) && <div style={{ fontSize: 10, fontWeight: 400, color: S.muted }}>≈ {enPresentaciones(libre, s)}</div>}
                     </td>
                     <td style={{ padding: '8px 12px', color: S.muted }}>{s.unidad}</td>
                     <td style={{ padding: '8px 12px', fontFamily: 'monospace', color: S.muted }}>
@@ -6179,7 +6187,8 @@ function TabStockAgro({ stock, ingresos, contactos, cargar, usuario, mobile, nav
                     </td>
                     <td style={{ padding: '8px 12px', fontFamily: 'monospace', fontSize: 12, color: S.muted }}>{s.minimo_stock || '—'}</td>
                     <td style={{ padding: '8px 12px' }}>
-                      {bajo ? <span style={{ padding: '2px 8px', borderRadius: 4, background: S.redLight, color: S.red, fontSize: 11, fontWeight: 600 }}>⚠ Stock bajo</span>
+                      {falta ? <span style={{ padding: '2px 8px', borderRadius: 4, background: S.redLight, color: S.red, fontSize: 11, fontWeight: 600, whiteSpace: 'nowrap' }}>⚠ No alcanza</span>
+                        : bajo ? <span style={{ padding: '2px 8px', borderRadius: 4, background: S.redLight, color: S.red, fontSize: 11, fontWeight: 600 }}>⚠ Stock bajo</span>
                         : <span style={{ padding: '2px 8px', borderRadius: 4, background: S.greenLight, color: S.green, fontSize: 11 }}>OK</span>}
                     </td>
                     <td style={{ padding: '8px 12px' }}>
@@ -6196,7 +6205,7 @@ function TabStockAgro({ stock, ingresos, contactos, cargar, usuario, mobile, nav
                   </tr>
                   {ajustando?.id === s.id && (
                     <tr style={{ background: S.amberLight }}>
-                      <td colSpan={8} style={{ padding: '10px 12px' }}>
+                      <td colSpan={10} style={{ padding: '10px 12px' }}>
                         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
                           <div style={{ fontSize: 12 }}>Sistema: <b>{(parseFloat(s.cantidad) || 0).toLocaleString('es-AR')} {s.unidad}</b></div>
                           <div style={{ width: 130 }}><Label>Contado</Label><input type="number" step="0.01" autoFocus value={ajustando.contado} onChange={e => setAjustando({ ...ajustando, contado: e.target.value })} style={inputStyle} /></div>
