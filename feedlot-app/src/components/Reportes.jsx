@@ -697,9 +697,20 @@ export default function Reportes({ usuario }) {
   // ── Caravanas electrónicas: permanencia y GDP REALES, medidos animal por
   // animal (no estimados por flujo) — se emparejan las lecturas de ingreso
   // y de venta por número de caravana. ──
-  const paresCaravana = emparejarCaravanas(caravanasLecturas).map(p => ({
-    ...p, procedencia: lotes.find(l => l.id === p.loteId)?.procedencia || null,
-  }))
+  // El peso de ingreso ya viene desbastado (el ternero se pesa desbastado),
+  // pero el de venta es LLENO: se le aplica el mismo desbaste que se usó en
+  // esa venta (desbaste_pct de la fila de venta = lo que da kg_neto; 8% si
+  // no tiene). Así el GDP real se calcula igual que el estimado por flujo.
+  const paresCaravana = emparejarCaravanas(caravanasLecturas).map(p => {
+    const venta = ventas.find(v => v.id === p.ventaId)
+    const pctDesbVenta = venta?.desbaste_pct != null && venta.desbaste_pct !== '' ? parseFloat(venta.desbaste_pct) : 8
+    const pesoVentaNeto = p.pesoVenta * (1 - pctDesbVenta / 100)
+    const aumentoPeso = pesoVentaNeto - p.pesoIngreso
+    return {
+      ...p, pctDesbVenta, pesoVentaNeto, aumentoPeso, gdpIndividual: aumentoPeso / p.dias,
+      procedencia: lotes.find(l => l.id === p.loteId)?.procedencia || null,
+    }
+  })
   const totalPares = paresCaravana.length
   const permanenciaPromReal = totalPares > 0 ? paresCaravana.reduce((s, p) => s + p.dias, 0) / totalPares : null
   const gdpPromReal = totalPares > 0 ? paresCaravana.reduce((s, p) => s + p.gdpIndividual, 0) / totalPares : null
@@ -1963,7 +1974,7 @@ export default function Reportes({ usuario }) {
           <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 4 }}>📡 Permanencia y GDP reales, por caravana electrónica</div>
           <div style={{ fontSize: 12, color: S.muted, marginBottom: '1.5rem' }}>
             Medido animal por animal (ingreso → venta), no estimado por flujo — se arma solo cuando el mismo número de
-            caravana aparece en una lectura de ingreso y una de venta.
+            caravana aparece en una lectura de ingreso y una de venta. El peso de venta se desbasta con el mismo % que se cargó en esa venta.
           </div>
 
           {totalPares === 0 ? (
@@ -2017,7 +2028,7 @@ export default function Reportes({ usuario }) {
                   <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
                     <thead>
                       <tr style={{ background: S.bg, position: 'sticky', top: 0 }}>
-                        {['Caravana', 'Procedencia', 'Ingreso', 'Kg ing.', 'Venta', 'Kg vta.', 'Días', 'GDP'].map(h => (
+                        {['Caravana', 'Procedencia', 'Ingreso', 'Kg ing.', 'Venta', 'Kg vta. lleno', 'Desb.', 'Kg vta. neto', 'Días', 'GDP'].map(h => (
                           <th key={h} style={{ padding: '8px 10px', textAlign: h === 'Caravana' || h === 'Procedencia' ? 'left' : 'right', fontWeight: 600, color: S.muted, fontSize: 10, textTransform: 'uppercase', borderBottom: `1px solid ${S.border}` }}>{h}</th>
                         ))}
                       </tr>
@@ -2030,7 +2041,9 @@ export default function Reportes({ usuario }) {
                           <td style={{ padding: '7px 10px', textAlign: 'right', fontFamily: 'monospace' }}>{new Date(p.fechaIngreso + 'T12:00:00').toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' })}</td>
                           <td style={{ padding: '7px 10px', textAlign: 'right', fontFamily: 'monospace' }}>{p.pesoIngreso}</td>
                           <td style={{ padding: '7px 10px', textAlign: 'right', fontFamily: 'monospace' }}>{new Date(p.fechaVenta + 'T12:00:00').toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' })}</td>
-                          <td style={{ padding: '7px 10px', textAlign: 'right', fontFamily: 'monospace' }}>{p.pesoVenta}</td>
+                          <td style={{ padding: '7px 10px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>{p.pesoVenta}</td>
+                          <td style={{ padding: '7px 10px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>{p.pctDesbVenta}%</td>
+                          <td style={{ padding: '7px 10px', textAlign: 'right', fontFamily: 'monospace' }}>{Math.round(p.pesoVentaNeto)}</td>
                           <td style={{ padding: '7px 10px', textAlign: 'right', fontFamily: 'monospace' }}>{p.dias}</td>
                           <td style={{ padding: '7px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: S.green }}>{p.gdpIndividual.toFixed(2)}</td>
                         </tr>
