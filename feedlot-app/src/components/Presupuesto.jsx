@@ -131,12 +131,12 @@ async function idsComprasConCredito() {
 // Mismos criterios que Cuentas a cobrar / Cuentas a pagar.
 async function cargarPendientes() {
   const [{ data: ve }, { data: sv }, { data: vg }, { data: va }, { data: ci }, { data: gg },
-    { data: pc }, { data: fl }, { data: lo }, { data: ot }, { data: arr }, { data: cfg }, idsCredito] = await Promise.all([
+    { data: pc }, { data: fl }, { data: lo }, { data: ot }, { data: arr }, { data: cfg }, idsCredito, { data: ctr }, { data: entr }] = await Promise.all([
     supabase.from('ventas').select('*').neq('estado_comercial', 'cobrado'),
     supabase.from('servicios_terceros').select('*'),
     supabase.from('ventas_granos').select('*'),
     supabase.from('ventas_activos').select('*').neq('estado_cobro', 'cobrado'),
-    supabase.from('compras_insumos').select('id, fecha, total, proveedor, insumo_tipo, insumo_nombre, canje_usd, pagos_detalle, es_prueba').in('estado_pago', ['pendiente', 'parcial']).eq('marcado_resuelto', false),
+    supabase.from('compras_insumos').select('id, fecha, total, proveedor, insumo_tipo, insumo_nombre, canje_usd, contrato_id, cotizacion_dolar, pagos_detalle, es_prueba').in('estado_pago', ['pendiente', 'parcial']).eq('marcado_resuelto', false),
     supabase.from('gastos_generales').select('id, fecha, fecha_vencimiento, monto, proveedor, categoria, actividad, pagos_detalle').eq('estado_pago', 'pendiente').eq('marcado_resuelto', false),
     supabase.from('pagos_creditos').select('id, fecha, monto, monto_usd, nro_cuota, creditos(entidad, descripcion, es_dolares)').eq('estado', 'pendiente').eq('marcado_resuelto', false),
     supabase.from('fletes').select('id, fecha, monto, transportista, pagos_detalle').eq('estado_pago', 'pendiente').eq('marcado_resuelto', false),
@@ -145,6 +145,8 @@ async function cargarPendientes() {
     supabase.from('vencimientos_arriendo').select('id, fecha_vencimiento, monto_total, estado, pagos_detalle, campos(nombre)').neq('estado', 'pagado'),
     supabase.from('configuracion').select('valor').eq('clave', 'cotizacion_dolar_agro').maybeSingle(),
     idsComprasConCredito(),
+    supabase.from('contratos_granos').select('*').eq('estado', 'abierto'),
+    supabase.from('ventas_granos').select('contrato_id, kg').not('contrato_id', 'is', null),
   ])
   const dolar = num(cfg?.valor)
   const p = []
@@ -187,8 +189,37 @@ async function cargarPendientes() {
   // ── Activos vendidos sin cobrar (no es resultado) ──
   ;(va || []).forEach(a => add('Inversiones', 'ingreso', 'Venta de activos', a.activo_nombre, a.fecha, num(a.monto) - sumaPagos(a.pagos_detalle), `${a.activo_nombre || ''} · ${a.comprador || ''}`))
 
+  // ── Contratos a futuro (ej. trigo vendido antes de cosecha, en USD/tn) ──
+  // Lo que falta entregar entra como venta de granos en la fecha de fin de
+  // entrega, al dólar de hoy. Los insumos calzados con ese contrato (canje)
+  // salen como compra de insumos en esa misma fecha, en USD + el interés del
+  // canje hasta la entrega: la diferencia entre los dos es lo que entra en
+  // plata. Las compras vinculadas a un contrato abierto no se cuentan abajo
+  // como compras comunes (si no, saldrían dos veces).
+  const contratosAb = ctr || []
+  const idsContratoAb = new Set(contratosAb.map(c => c.id))
+  contratosAb.forEach(ct => {
+    const fechaEnt = ct.entrega_hasta || ct.entrega_desde || ct.fecha
+    const tnEntr = (entr || []).filter(v => v.contrato_id === ct.id).reduce((t, v) => t + num(v.kg), 0) / 1000
+    const tnPend = Math.max(0, num(ct.toneladas) - tnEntr)
+    const nombre = `${ct.cultivo || 'Grano'} a futuro · ${ct.comprador || ''}`.trim()
+    if (tnPend > 0 && dolar) {
+      add('Agricultura', 'ingreso', 'Venta de granos', ct.comprador, fechaEnt, tnPend * num(ct.precio_usd_tn) * dolar,
+        `${nombre} · ${Math.round(tnPend * 10) / 10} tn × US$${num(ct.precio_usd_tn)} al dólar de hoy`)
+    }
+    const tasaAnual = num(ct.canje_tasa_pct) * (ct.canje_tasa_periodo === 'mensual' ? 12 : 1)
+    ;(ci || []).filter(c => c.contrato_id === ct.id && !c.es_prueba).forEach(c => {
+      const usd = num(c.canje_usd) || (num(c.total) && dolar ? (num(c.total) - sumaPagos(c.pagos_detalle)) / (num(c.cotizacion_dolar) || dolar) : 0)
+      if (!usd) return
+      const dias = Math.max(0, Math.round((new Date(fechaEnt + 'T12:00:00') - new Date((c.fecha || fechaEnt) + 'T12:00:00')) / 86400000))
+      const usdConInteres = usd * (1 + tasaAnual / 100 * dias / 365)
+      add('Agricultura', 'egreso', 'Compra de insumos', c.proveedor, fechaEnt, usdConInteres * dolar,
+        `${c.proveedor || ''} · ${(c.insumo_nombre || '').trim()} · canje ${nombre} · US$${Math.round(usdConInteres).toLocaleString('es-AR')}${tasaAnual ? ' con interés' : ''}`)
+    })
+  })
+
   // ── Compras de insumos sin pagar (las de canje se pagan con grano, no con plata) ──
-  ;(ci || []).filter(c => !c.es_prueba && !idsCredito.has(c.id) && !(num(c.canje_usd) > 0)).forEach(c => {
+  ;(ci || []).filter(c => !c.es_prueba && !idsCredito.has(c.id) && !(num(c.canje_usd) > 0) && !idsContratoAb.has(c.contrato_id)).forEach(c => {
     add(c.insumo_tipo === 'agro' ? 'Agricultura' : 'Feedlot', 'egreso', 'Compra de insumos', c.proveedor, c.fecha, num(c.total) - sumaPagos(c.pagos_detalle), `${c.proveedor || ''} · ${c.insumo_nombre || ''}`)
   })
 
