@@ -7,6 +7,9 @@ import { registrarVenta } from '../shared/ventasLogic'
 import { parsearReporteCaravanas, guardarLecturasCaravana } from '../shared/caravanasLogic'
 import SelectBuscable from './SelectBuscable'
 import { useBorrador } from '../shared/useBorrador'
+import { calcularIndicadoresFeedlot } from '../shared/gdpLogic'
+import { traerTodo } from '../shared/traerTodo'
+import { armarPesadasPorCorral, estimarPesosCorrales } from '../shared/pesoCorralLogic'
 
 const CM = { bg: '#1A2E1A', surface: '#243324', surface2: '#2E3F2E', border: '#3A4F3A', text: '#E8F0E8', muted: '#8FA88F', green: '#7EC87E', amber: '#F5C97A', red: '#F09595', blue: '#7EB8F7', mono: "'IBM Plex Mono', monospace", sans: "'IBM Plex Sans', sans-serif" }
 
@@ -333,7 +336,7 @@ export default function Ventas({ usuario, mobile, nav }) {
       supabase.from('ventas').select('*, corrales(numero), grupo_venta_id').order('creado_en', { ascending: false }),
       supabase.from('lotes').select('*').order('created_at', { ascending: false }),
       supabase.from('corrales').select('*').not('rol', 'eq', 'libre').not('rol', 'eq', 'deshabilitado').order('numero'),
-      supabase.from('pesadas').select('*, corrales(numero), pesada_animales(rango, cantidad, peso_promedio)').order('creado_en', { ascending: false }).limit(50),
+      supabase.from('pesadas').select('*, corrales(numero), pesada_animales(rango, cantidad, peso_promedio)').order('creado_en', { ascending: false }).limit(500),
     ])
     setVentas(v || [])
     setLotes(l || [])
@@ -365,46 +368,33 @@ export default function Ventas({ usuario, mobile, nav }) {
     })
     setPagosVenta(pagosPorVenta)
 
-    // Calcular GDP y peso actual por corral desde pesadas
-    const gdp = {}
-    if (ps) {
-      const porCorral = {}
-      ps.forEach(p => {
-        const num = p.corrales?.numero
-        if (!num) return
-        if (!porCorral[num]) porCorral[num] = []
-        porCorral[num].push(p)
+    // Peso estimado a hoy por corral — MISMO cálculo que el Tablero
+    // (shared/pesoCorralLogic): última pesada + GDP × días desde esa pesada;
+    // con una sola pesada o sin pesadas usa el GDP promedio de 6 meses.
+    // Antes acá se tomaba el peso de la última pesada sin proyectarlo a hoy,
+    // y la tarjeta "Listos para vender" quedaba en 0.
+    const { gdpPorCorral: gdpPropio, ultimaPesadaPorCorral } = armarPesadasPorCorral(ps)
+    let gdpGlobal = null
+    try {
+      const desde = new Date(); desde.setMonth(desde.getMonth() - 13)
+      const [{ data: todosCorrales }, { data: raciones }, { data: stockItems }, { data: formulasMixerDB }] = await Promise.all([
+        supabase.from('corrales').select('*').not('rol', 'eq', 'deshabilitado'),
+        traerTodo(() => supabase.from('raciones_app').select('id, corral_id, kg_total, creado_en, tipo_dieta, mezclador, solo_rollo, kg_rollo_extra, cantidad_animales, corrales(animales)').gte('creado_en', desde.toISOString()).order('creado_en', { ascending: false }).order('id', { ascending: false })),
+        supabase.from('stock_insumos').select('*'),
+        supabase.from('formulas_mixer').select('*'),
+      ])
+      const ind = calcularIndicadoresFeedlot({
+        corrales: todosCorrales || [], lotes: l || [], ventas: v || [],
+        raciones: raciones || [], stock: stockItems || [], formulasMixer: formulasMixerDB || [],
       })
-      Object.entries(porCorral).forEach(([num, pesadasCorral]) => {
-        const sorted = pesadasCorral.sort((a, b) => new Date(a.creado_en) - new Date(b.creado_en))
-        if (sorted.length >= 2) {
-          const primera = sorted[0]
-          const ultima = sorted[sorted.length - 1]
-          const dias = Math.max(1, (new Date(ultima.creado_en) - new Date(primera.creado_en)) / (1000 * 60 * 60 * 24))
-          const pp1 = calcPesoProm(primera.pesada_animales)
-          const pp2 = calcPesoProm(ultima.pesada_animales)
-          if (pp1 && pp2) {
-            gdp[num] = { gdp: (pp2 - pp1) / dias, pesoActual: pp2, ultimaPesada: ultima.creado_en }
-          }
-        } else if (sorted.length === 1) {
-          const pp = calcPesoProm(sorted[0].pesada_animales)
-          if (pp) gdp[num] = { gdp: null, pesoActual: pp, ultimaPesada: sorted[0].creado_en }
-        }
-      })
-    }
+      gdpGlobal = (ind.prom6 || ind.prom3)?.gdp || null
+    } catch (e) { console.error('GDP global (Ventas):', e.message) }
+    const gdp = estimarPesosCorrales(c || [], { gdpPorCorral: gdpPropio, ultimaPesadaPorCorral, gdpGlobal })
     setGdpPorCorral(gdp)
     setLoading(false)
     } catch(e) { console.error('CARGAR ERROR:', e.message, e.stack) }
   }
 
-  function calcPesoProm(pa) {
-    if (!pa || pa.length === 0) return null
-    const conPeso = pa.filter(p => p.peso_promedio)
-    if (!conPeso.length) return null
-    const tot = conPeso.reduce((s, p) => s + (p.cantidad || 0), 0)
-    if (!tot) return null
-    return conPeso.reduce((s, p) => s + p.peso_promedio * (p.cantidad || 0), 0) / tot
-  }
 
   // Cálculos de la operación
   const kgBruto = corralesVenta.reduce((s, c) => s + (parseFloat(c.kg_vivo) || 0), 0)
@@ -1424,7 +1414,7 @@ export default function Ventas({ usuario, mobile, nav }) {
             return (
               <div key={c.id} style={{ background: S.accentLight, border: '1px solid #85B7EB', borderRadius: 8, padding: '.85rem 1rem', fontSize: 13, color: S.accent, marginBottom: '1rem', lineHeight: 1.6 }}>
                 <strong>{c.animales} animales en corral {c.numero} superaron los 400 kg.</strong>{' '}
-                Peso promedio actual: {Math.round(g.pesoActual)} kg{g.gdp ? ` · GDP: ${g.gdp.toFixed(2)} kg/día` : ''}.
+                Peso promedio actual: {g.esEstimado ? '~' : ''}{Math.round(g.pesoActual)} kg{g.esEstimado ? ' (estimado a hoy)' : ''}{g.gdp ? ` · GDP: ${g.gdp.toFixed(2)} kg/día` : ''}.
                 <span style={{ display: 'block', marginTop: 8 }}>
                   <button onClick={() => { setTab('nueva-venta'); setForm(f => ({ ...f, corral_id: String(c.id) })); setPaso(1) }}
                     style={{ padding: '6px 14px', fontSize: 12, background: S.accent, border: `1px solid ${S.accent}`, color: '#fff', borderRadius: 6, cursor: 'pointer', fontFamily: "'IBM Plex Sans', sans-serif", fontWeight: 600 }}>

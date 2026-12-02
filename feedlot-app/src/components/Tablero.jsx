@@ -2,15 +2,8 @@ import { useState, useEffect } from 'react'
 import { supabase } from '../supabase'
 import { calcularIndicadoresFeedlot } from '../shared/gdpLogic'
 import { traerTodo } from '../shared/traerTodo'
+import { armarPesadasPorCorral, estimarPesosCorrales, PESO_VENTA } from '../shared/pesoCorralLogic'
 
-// Peso de referencia (punto medio) de cada rango de clasificación — se usa
-// para estimar el peso actual de un corral que todavía no tiene pesadas
-// propias: peso del rango + GDP promedio (6 meses) × días desde que se
-// clasificó ahí. Es una ESTIMACIÓN, no un peso medido — se marca distinto
-// en la tabla (con "~" y en gris) para que quede claro que no es un dato real.
-const RANGOS_PESO = {
-  A: 215, B: 245.5, C: 275.5, D: 305.5, E: 335.5, F: 365.5, G: 395.5, H: 425.5,
-}
 
 const S = {
   bg: '#F7F5F0', surface: '#fff', border: '#E2DDD6', borderStrong: '#C8C2B8',
@@ -102,41 +95,9 @@ export default function Tablero({ usuario }) {
       supabase.from('formulas_mixer').select('*'),
     ])
 
-    // Calcular GDP por corral desde pesadas
-    const gdpPorCorral = {}
-    // Última pesada de cada corral, aunque sea una sola — sirve como punto de
-    // partida más confiable que el rango de clasificación cuando todavía no
-    // hay 2 pesadas para calcular un GDP propio del corral.
-    const ultimaPesadaPorCorral = {}
-    if (pesadas) {
-      const porCorral = {}
-      pesadas.forEach(p => {
-        const num = p.corrales?.numero
-        if (!num) return
-        if (!porCorral[num]) porCorral[num] = []
-        porCorral[num].push(p)
-      })
-      Object.entries(porCorral).forEach(([num, ps]) => {
-        const sorted = ps.sort((a, b) => new Date(a.creado_en) - new Date(b.creado_en))
-        const ultima = sorted[sorted.length - 1]
-        const pesoUltima = calcPesoProm(ultima.pesada_animales)
-        if (pesoUltima) ultimaPesadaPorCorral[num] = { peso: pesoUltima, fecha: ultima.creado_en }
-        if (ps.length >= 2) {
-          const primera = sorted[0]
-          const diasDiff = Math.max(1, (new Date(ultima.creado_en) - new Date(primera.creado_en)) / (1000 * 60 * 60 * 24))
-          // Peso promedio de pesada_animales
-          const pesoPromPrimera = calcPesoProm(primera.pesada_animales)
-          const pesoPromUltima = calcPesoProm(ultima.pesada_animales)
-          if (pesoPromPrimera && pesoPromUltima) {
-            gdpPorCorral[num] = {
-              gdp: (pesoPromUltima - pesoPromPrimera) / diasDiff,
-              pesoActual: pesoPromUltima,
-              diasEngorde: Math.round(diasDiff),
-            }
-          }
-        }
-      })
-    }
+    // GDP propio y última pesada de cada corral — lógica compartida con Ventas
+    // (shared/pesoCorralLogic) para que los dos muestren el mismo peso.
+    const { gdpPorCorral, ultimaPesadaPorCorral } = armarPesadasPorCorral(pesadas)
 
     // Construir movimientos recientes combinados
     const movRecientes = []
@@ -215,9 +176,11 @@ export default function Tablero({ usuario }) {
     : null
 
   const gdpRef = gdpGlobal || gdpPesadas
-  const corralesConPeso = corralesActivos.filter(c => gdpPorCorral[c.numero]?.pesoActual && gdpPorCorral[c.numero]?.gdp > 0)
+  // Peso estimado a hoy de cada corral — mismo cálculo que Ventas.
+  const pesosCorral = estimarPesosCorrales(corralesActivos, { gdpPorCorral, ultimaPesadaPorCorral, gdpGlobal })
+  const corralesConPeso = corralesActivos.filter(c => pesosCorral[c.numero]?.base === 'gdp_propio' && pesosCorral[c.numero].gdp > 0)
   const diasProm = corralesConPeso.length
-    ? Math.round(corralesConPeso.reduce((s, c) => s + Math.max(0, (400 - gdpPorCorral[c.numero].pesoActual) / gdpPorCorral[c.numero].gdp), 0) / corralesConPeso.length)
+    ? Math.round(corralesConPeso.reduce((s, c) => s + Math.max(0, (PESO_VENTA - pesosCorral[c.numero].pesoActual) / pesosCorral[c.numero].gdp), 0) / corralesConPeso.length)
     : null
 
   // Consumo diario promedio (último dato calculado, del mismo período que el GDP)
@@ -251,8 +214,8 @@ export default function Tablero({ usuario }) {
 
   // Animales listos para vender (≥400 kg estimado)
   const animalesListos = corralesActivos.filter(c => {
-    const g = gdpPorCorral[c.numero]
-    return g && g.pesoActual >= 400
+    const g = pesosCorral[c.numero]
+    return g && g.pesoActual >= PESO_VENTA
   }).reduce((s, c) => s + (c.animales || 0), 0)
 
   const gdpColor = gdpGlobal ? (gdpGlobal >= 1.1 ? S.green : gdpGlobal >= 0.9 ? S.amber : S.red) : S.hint
@@ -377,26 +340,12 @@ export default function Tablero({ usuario }) {
               </thead>
               <tbody>
                 {corralesActivos.filter(c => c.rol !== 'libre').map(c => {
-                  let g = gdpPorCorral[c.numero]
-                  let esEstimado = false
-                  const ultimaPesada = ultimaPesadaPorCorral[c.numero]
-                  if (!g && ultimaPesada && gdpGlobal) {
-                    // Hay una sola pesada de este corral (no 2, así que no se
-                    // puede calcular un GDP propio) — se usa esa pesada real
-                    // + el GDP promedio de 6 meses × los días desde entonces.
-                    // Es más confiable que partir del rango de clasificación.
-                    const dias = Math.max(0, (new Date() - new Date(ultimaPesada.fecha)) / (1000 * 60 * 60 * 24))
-                    g = { pesoActual: ultimaPesada.peso + gdpGlobal * dias, gdp: gdpGlobal }
-                    esEstimado = true
-                  } else if (!g && c.rol === 'clasificado' && c.sub && RANGOS_PESO[c.sub] && gdpGlobal && c.actualizado) {
-                    // Sin ninguna pesada del corral — como último recurso, se
-                    // parte del punto medio del rango de clasificación.
-                    const dias = Math.max(0, (new Date() - new Date(c.actualizado)) / (1000 * 60 * 60 * 24))
-                    g = { pesoActual: RANGOS_PESO[c.sub] + gdpGlobal * dias, gdp: gdpGlobal }
-                    esEstimado = true
-                  }
-                  const gdpColor = g ? (esEstimado ? S.hint : (g.gdp >= 1.1 ? S.green : g.gdp >= 0.9 ? S.amber : S.red)) : S.hint
-                  const diasVenta = g ? Math.max(0, Math.ceil((400 - g.pesoActual) / g.gdp)) : null
+                  // Peso estimado a hoy (shared/pesoCorralLogic): última pesada +
+                  // GDP × días desde entonces; sin pesadas, rango de clasificación.
+                  const g = pesosCorral[c.numero] || null
+                  const esEstimado = !!g?.esEstimado
+                  const gdpColor = g && g.gdp ? (g.base !== 'gdp_propio' ? S.hint : (g.gdp >= 1.1 ? S.green : g.gdp >= 0.9 ? S.amber : S.red)) : S.hint
+                  const diasVenta = g ? (g.pesoActual >= PESO_VENTA ? 0 : g.gdp > 0 ? Math.ceil((PESO_VENTA - g.pesoActual) / g.gdp) : null) : null
                   let estadoBadge, estadoTipo
                   if (diasVenta !== null) {
                     if (diasVenta <= 0) { estadoBadge = 'Listo ★'; estadoTipo = 'ok' }
@@ -414,7 +363,7 @@ export default function Tablero({ usuario }) {
                       <td style={{ padding: '9px 10px' }}><Badge type={ROL_BADGE[c.rol] || 'neutral'} style={{ fontSize: 10 }}>{rolLabel(c)}</Badge></td>
                       <td style={{ padding: '9px 10px', fontFamily: 'monospace' }}>{c.animales || 0}</td>
                       <td style={{ padding: '9px 10px', fontFamily: 'monospace', color: esEstimado ? S.hint : S.muted, fontStyle: esEstimado ? 'italic' : 'normal' }}>{g ? `${esEstimado ? '~' : ''}${Math.round(g.pesoActual)} kg` : '—'}</td>
-                      <td style={{ padding: '9px 10px', fontFamily: 'monospace', fontWeight: esEstimado ? 400 : 600, fontStyle: esEstimado ? 'italic' : 'normal', color: gdpColor }}>{g ? `${esEstimado ? '~' : ''}${g.gdp.toFixed(2)}` : '—'}</td>
+                      <td style={{ padding: '9px 10px', fontFamily: 'monospace', fontWeight: g?.base !== 'gdp_propio' ? 400 : 600, fontStyle: g?.base !== 'gdp_propio' ? 'italic' : 'normal', color: gdpColor }}>{g && g.gdp != null ? `${g.base !== 'gdp_propio' ? '~' : ''}${g.gdp.toFixed(2)}` : '—'}</td>
                       <td style={{ padding: '9px 10px' }}><Badge type={estadoTipo}>{estadoBadge}</Badge></td>
                     </tr>
                   )
@@ -534,14 +483,6 @@ export default function Tablero({ usuario }) {
   )
 }
 
-function calcPesoProm(pesadaAnimales) {
-  if (!pesadaAnimales || pesadaAnimales.length === 0) return null
-  const conPeso = pesadaAnimales.filter(p => p.peso_promedio)
-  if (conPeso.length === 0) return null
-  const totalAnim = conPeso.reduce((s, p) => s + (p.cantidad || 0), 0)
-  if (totalAnim === 0) return null
-  return conPeso.reduce((s, p) => s + p.peso_promedio * (p.cantidad || 0), 0) / totalAnim
-}
 
 export function Card({ children, style = {} }) {
   return (
