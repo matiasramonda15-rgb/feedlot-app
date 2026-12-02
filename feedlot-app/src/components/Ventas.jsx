@@ -190,6 +190,7 @@ export default function Ventas({ usuario, mobile, nav }) {
   const [filtroGestion, setFiltroGestion] = useState('')
   const [filtroCuentas, setFiltroCuentas] = useState('')
   const [showDetalleMeses, setShowDetalleMeses] = useState(false)
+  const [showDetalleListos, setShowDetalleListos] = useState(false)
   const [showDetalleKg, setShowDetalleKg] = useState(false)
   const [showDetallePrecio, setShowDetallePrecio] = useState(false)
   const [editandoComercial, setEditandoComercial] = useState(null)
@@ -1286,15 +1287,18 @@ export default function Ventas({ usuario, mobile, nav }) {
                 {showDetalleMeses ? '▴ Ocultar detalle' : '▾ Ver por mes'}
               </button>
             </div>
-            {[
-              { label: 'Listos para vender', val: corralesListos.reduce((s, c) => s + (c.animales || 0), 0), sub: corralesListos.length > 0 ? `animales ≥ 400 kg · ${corralesListos.map(c => `C-${c.numero}`).join(', ')}` : 'ningún corral llegó a 400 kg', ok: corralesListos.length > 0 },
-            ].map((m, i) => (
-              <div key={i} style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 8, padding: '.9rem 1rem' }}>
-                <div style={{ fontSize: 10, color: S.muted, textTransform: 'uppercase', letterSpacing: '.05em', marginBottom: 5 }}>{m.label}</div>
-                <div style={{ fontSize: 22, fontWeight: 700, fontFamily: 'monospace', lineHeight: 1, color: m.ok ? S.green : S.text }}>{m.val}</div>
-                <div style={{ fontSize: 11, color: S.hint, marginTop: 3 }}>{m.sub}</div>
-              </div>
-            ))}
+            {/* Listos para vender — el detalle por corral se despliega al tocar la tarjeta */}
+            <div onClick={() => corralesListos.length > 0 && setShowDetalleListos(!showDetalleListos)}
+              style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 8, padding: '.9rem 1rem', cursor: corralesListos.length > 0 ? 'pointer' : 'default' }}>
+              <div style={{ fontSize: 10, color: S.muted, textTransform: 'uppercase', letterSpacing: '.05em', marginBottom: 5 }}>Listos para vender</div>
+              <div style={{ fontSize: 22, fontWeight: 700, fontFamily: 'monospace', lineHeight: 1, color: corralesListos.length > 0 ? S.green : S.text }}>{corralesListos.reduce((s, c) => s + (c.animales || 0), 0)}</div>
+              <div style={{ fontSize: 11, color: S.hint, marginTop: 3, marginBottom: 6 }}>{corralesListos.length > 0 ? `animales ≥ 400 kg · ${corralesListos.map(c => `C-${c.numero}`).join(', ')}` : 'ningún corral llegó a 400 kg'}</div>
+              {corralesListos.length > 0 && (
+                <span style={{ fontSize: 11, color: S.accent, textDecoration: 'underline' }}>
+                  {showDetalleListos ? '▴ Ocultar detalle' : '▾ Ver por corral'}
+                </span>
+              )}
+            </div>
             {/* Kg prom por animal — expandible */}
             <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 8, padding: '.9rem 1rem' }}>
               <div style={{ fontSize: 10, color: S.muted, textTransform: 'uppercase', letterSpacing: '.05em', marginBottom: 5 }}>Kg prom. por animal</div>
@@ -1408,24 +1412,33 @@ export default function Ventas({ usuario, mobile, nav }) {
             </div>
           )}
 
-          {/* Alerta animales listos */}
-          {corralesListos.map(c => {
-            const g = gdpPorCorral[c.numero]
-            return (
-              <div key={c.id} style={{ background: S.accentLight, border: '1px solid #85B7EB', borderRadius: 8, padding: '.85rem 1rem', fontSize: 13, color: S.accent, marginBottom: '1rem', lineHeight: 1.6 }}>
-                <strong>{c.animales} animales en corral {c.numero} superaron los 400 kg.</strong>{' '}
-                Peso promedio actual: {g.esEstimado ? '~' : ''}{Math.round(g.pesoActual)} kg{g.esEstimado ? ' (estimado a hoy)' : ''}{g.gdp ? ` · GDP: ${g.gdp.toFixed(2)} kg/día` : ''}.
-                <span style={{ display: 'block', marginTop: 8 }}>
-                  <button onClick={() => { setTab('nueva-venta'); setForm(f => ({ ...f, corral_id: String(c.id) })); setPaso(1) }}
-                    style={{ padding: '6px 14px', fontSize: 12, background: S.accent, border: `1px solid ${S.accent}`, color: '#fff', borderRadius: 6, cursor: 'pointer', fontFamily: "'IBM Plex Sans', sans-serif", fontWeight: 600 }}>
-                    Registrar venta →
-                  </button>
-                </span>
-              </div>
-            )
-          })}
-
-
+          {/* Detalle de corrales listos (solo si se tocó la tarjeta) */}
+          {showDetalleListos && corralesListos.length > 0 && (
+            <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 8, marginBottom: '1.5rem', overflow: 'hidden' }}>
+              <div style={{ fontSize: 11, fontWeight: 600, color: S.muted, textTransform: 'uppercase', padding: '10px 14px', borderBottom: `1px solid ${S.border}` }}>Corrales arriba de 400 kg</div>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+                <thead><tr style={{ background: S.bg }}>
+                  {['Corral', 'Animales', 'Peso prom.', 'GDP'].map(h => (
+                    <th key={h} style={{ padding: '8px 14px', textAlign: 'left', fontSize: 11, fontWeight: 600, color: S.muted, textTransform: 'uppercase', borderBottom: `1px solid ${S.border}` }}>{h}</th>
+                  ))}
+                </tr></thead>
+                <tbody>
+                  {corralesListos.map(c => {
+                    const g = gdpPorCorral[c.numero]
+                    return (
+                      <tr key={c.id} style={{ borderBottom: `1px solid ${S.border}` }}>
+                        <td style={{ padding: '9px 14px', fontWeight: 600, fontFamily: 'monospace' }}>C-{c.numero}</td>
+                        <td style={{ padding: '9px 14px', fontFamily: 'monospace' }}>{c.animales}</td>
+                        <td style={{ padding: '9px 14px', fontFamily: 'monospace', fontStyle: g.esEstimado ? 'italic' : 'normal' }}>{g.esEstimado ? '~' : ''}{Math.round(g.pesoActual)} kg</td>
+                        <td style={{ padding: '9px 14px', fontFamily: 'monospace', color: S.muted }}>{g.gdp ? `${g.gdp.toFixed(2)} kg/día` : '—'}</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+              <div style={{ fontSize: 11, color: S.hint, padding: '8px 14px' }}>~ = peso estimado a hoy (última pesada o rango de clasificación + GDP × días)</div>
+            </div>
+          )}
 
           {/* Ventas sin precio cargado - Jesús cargó pero falta completar */}
           {ventasSinPrecio.length > 0 && (
