@@ -345,6 +345,172 @@ async function enviarDescargaMercaderia(p, progreso, guardarProgreso) {
 registrarProcesador('mercaderia-registro', enviarRegistroMercaderia)
 registrarProcesador('mercaderia-descarga', enviarDescargaMercaderia)
 
+// ── Resumen de viajes de un transporte en todos los campos ──
+// Junta en una sola hoja los camiones de una misma patente/transportista
+// (ej. GELO) de todos los registros de mercadería, con subtotal por campo.
+const DESTINO_TXT = { bolsa_propia: 'Bolsa propia', acopio: 'Acopio' }
+function fmtKg(n) { return (Number(n) || 0).toLocaleString('es-AR') }
+function fmtFecha(f) { return f ? new Date(f + 'T12:00:00').toLocaleDateString('es-AR') : '—' }
+
+function ResumenTransporte({ registros, onCerrar }) {
+  const hoy = hoyLocal()
+  const hace60 = (() => { const d = new Date(); d.setDate(d.getDate() - 60); return fechaLocal ? fechaLocal(d) : d.toISOString().slice(0, 10) })()
+  const [patentes, setPatentes] = useState([])
+  const [patente, setPatente] = useState('')
+  const [desde, setDesde] = useState(hace60)
+  const [hasta, setHasta] = useState(hoy)
+  const [soloPropios, setSoloPropios] = useState(false)
+  const [filas, setFilas] = useState(null)
+  const [cargando, setCargando] = useState(false)
+
+  useEffect(() => {
+    ;(async () => {
+      const { data } = await supabase.from('descargas_mercaderia').select('patente').eq('tipo', 'camion').not('patente', 'is', null)
+      const set = new Set((data || []).map(d => (d.patente || '').trim().toUpperCase()).filter(x => x && x !== 'TOLVA'))
+      setPatentes([...set].sort())
+    })()
+  }, [])
+
+  async function generar() {
+    if (!patente.trim()) { alert('Elegí o escribí el transporte / patente'); return }
+    setCargando(true)
+    const { data, error } = await supabase.from('descargas_mercaderia').select('*')
+      .eq('tipo', 'camion').ilike('patente', patente.trim()).gte('fecha', desde).lte('fecha', hasta).order('fecha').order('creado_en')
+    setCargando(false)
+    if (error) { alert('Error: ' + error.message); return }
+    const regMap = Object.fromEntries(registros.map(r => [r.id, r]))
+    const res = (data || []).map(d => ({ ...d, reg: regMap[d.registro_id] }))
+      .filter(d => d.reg && (!soloPropios || d.reg.es_propio))
+    setFilas(res)
+  }
+
+  // Agrupado por campo, en orden de la primera fecha
+  const grupos = []
+  ;(filas || []).forEach(d => {
+    const clave = d.registro_id
+    let g = grupos.find(x => x.clave === clave)
+    if (!g) { g = { clave, reg: d.reg, filas: [], kg: 0 }; grupos.push(g) }
+    g.filas.push(d); g.kg += Number(d.kg) || 0
+  })
+  const kgTotal = grupos.reduce((a, g) => a + g.kg, 0)
+  const viajes = new Set((filas || []).map(d => `${d.fecha}|${(d.patente || '').toUpperCase()}`)).size
+  const titulo = `Resumen de viajes — ${patente.trim().toUpperCase()}`
+  const periodo = `Del ${fmtFecha(desde)} al ${fmtFecha(hasta)}`
+  const nombreCampo = g => `${g.reg.campo}${g.reg.nro_lote ? ' · ' + g.reg.nro_lote : ''} — ${g.reg.cultivo || ''}${g.reg.es_propio ? '' : ' (' + (g.reg.cliente || 'tercero') + ')'}`
+
+  async function pdf() {
+    let JsPDF = window.jspdf?.jsPDF
+    if (!JsPDF) {
+      await new Promise((ok, mal) => { const sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js'; sc.onload = ok; sc.onerror = mal; document.head.appendChild(sc) })
+      JsPDF = window.jspdf.jsPDF
+    }
+    const doc = new JsPDF()
+    doc.setFontSize(15); doc.text(titulo, 14, 18)
+    doc.setFontSize(10); doc.setTextColor(107, 103, 96)
+    doc.text(`Ramonda Hnos S.A. · ${periodo} · ${viajes} viajes · ${fmtKg(kgTotal)} kg`, 14, 25)
+    let y = 36
+    const salto = () => { if (y > 272) { doc.addPage(); y = 20 } }
+    grupos.forEach(g => {
+      salto()
+      doc.setTextColor(26, 25, 22); doc.setFontSize(11); doc.setFont(undefined, 'bold')
+      doc.text(nombreCampo(g), 14, y); y += 6
+      doc.setFontSize(9); doc.setFont(undefined, 'normal')
+      doc.setFillColor(247, 245, 240); doc.rect(14, y - 4, 182, 6, 'F')
+      doc.text('Fecha', 16, y); doc.text('Patente', 50, y); doc.text('Destino', 90, y); doc.text('Kg', 194, y, { align: 'right' })
+      y += 6
+      g.filas.forEach(d => {
+        salto()
+        doc.text(fmtFecha(d.fecha), 16, y); doc.text(String(d.patente || '—'), 50, y); doc.text(DESTINO_TXT[d.destino] || d.destino || '—', 90, y)
+        doc.text(fmtKg(d.kg), 194, y, { align: 'right' }); y += 6
+      })
+      doc.setFont(undefined, 'bold'); doc.text(`Subtotal ${g.reg.campo}: ${fmtKg(g.kg)} kg (${g.filas.length} camiones)`, 194, y, { align: 'right' })
+      doc.setFont(undefined, 'normal'); y += 10
+    })
+    salto()
+    doc.setDrawColor(226, 221, 214); doc.line(14, y - 4, 196, y - 4)
+    doc.setFontSize(12); doc.setFont(undefined, 'bold')
+    doc.text(`TOTAL: ${fmtKg(kgTotal)} kg · ${viajes} viajes`, 194, y + 2, { align: 'right' })
+    doc.save(`Resumen_viajes_${patente.trim().toUpperCase().replace(/\s+/g, '_')}.pdf`)
+  }
+
+  function imprimir() {
+    const win = window.open('', '_blank')
+    const cuerpo = grupos.map(g => `
+      <h3>${nombreCampo(g)}</h3>
+      <table><thead><tr><th>Fecha</th><th>Patente</th><th>Destino</th><th style="text-align:right">Kg</th></tr></thead>
+      <tbody>${g.filas.map(d => `<tr><td>${fmtFecha(d.fecha)}</td><td>${d.patente || '—'}</td><td>${DESTINO_TXT[d.destino] || d.destino || '—'}</td><td class="n">${fmtKg(d.kg)}</td></tr>`).join('')}</tbody>
+      <tfoot><tr><td colspan="3">Subtotal (${g.filas.length} camiones)</td><td class="n">${fmtKg(g.kg)}</td></tr></tfoot></table>`).join('')
+    win.document.write(`<!DOCTYPE html><html><head><title>${titulo}</title><style>body{font-family:'IBM Plex Sans',sans-serif;padding:2rem;font-size:13px;color:#1A1916}h2{margin:0 0 .25rem}h3{margin:1.5rem 0 .5rem;font-size:14px}p{color:#6B6760;font-size:12px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #E2DDD6;padding:6px 10px;text-align:left}th{background:#F7F5F0;font-size:11px;text-transform:uppercase}.n{text-align:right;font-family:monospace}tfoot td{font-weight:700;background:#E8F4EB}.total{margin-top:1.5rem;font-size:16px;font-weight:700;text-align:right}@media print{button{display:none}}</style></head><body>
+      <h2>${titulo}</h2><p>Ramonda Hnos S.A. · ${periodo}</p>${cuerpo}
+      <div class="total">TOTAL: ${fmtKg(kgTotal)} kg · ${viajes} viajes</div>
+      <button onclick="window.print()" style="margin-top:1rem;padding:8px 16px">🖨 Imprimir</button></body></html>`)
+    win.document.close()
+  }
+
+  return (
+    <div style={{ background: S.surface, border: `1px solid ${S.accent}`, borderRadius: 10, padding: '1.25rem', marginBottom: '1.25rem' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+        <div style={{ fontSize: 13, fontWeight: 600 }}>🚛 Resumen de un transporte (todos los campos)</div>
+        <button onClick={onCerrar} style={{ background: 'transparent', border: 'none', color: S.muted, cursor: 'pointer', fontSize: 13 }}>✕ Cerrar</button>
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr auto', gap: 8, alignItems: 'end', marginBottom: 10 }}>
+        <div>
+          <Lbl>Transporte / patente</Lbl>
+          <input list="patentes-mercaderia" value={patente} onChange={e => setPatente(e.target.value)} placeholder="ej. GELO" style={inp} />
+          <datalist id="patentes-mercaderia">{patentes.map(p => <option key={p} value={p} />)}</datalist>
+        </div>
+        <div><Lbl>Desde</Lbl><input type="date" value={desde} onChange={e => setDesde(e.target.value)} style={inp} /></div>
+        <div><Lbl>Hasta</Lbl><input type="date" value={hasta} onChange={e => setHasta(e.target.value)} style={inp} /></div>
+        <button onClick={generar} disabled={cargando} style={{ padding: '8px 16px', fontSize: 13, fontWeight: 600, background: S.accent, border: 'none', color: '#fff', borderRadius: 6, cursor: 'pointer' }}>
+          {cargando ? 'Buscando...' : 'Ver resumen'}
+        </button>
+      </div>
+      <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: S.muted, marginBottom: 10, cursor: 'pointer' }}>
+        <input type="checkbox" checked={soloPropios} onChange={e => setSoloPropios(e.target.checked)} /> Solo campos propios
+      </label>
+      {filas && filas.length === 0 && <div style={{ fontSize: 13, color: S.hint, padding: '1rem 0' }}>No hay camiones de “{patente}” en esas fechas.</div>}
+      {filas && filas.length > 0 && (
+        <>
+          <div style={{ display: 'flex', gap: 16, fontSize: 13, marginBottom: 10, flexWrap: 'wrap' }}>
+            <span><strong>{viajes}</strong> viajes</span>
+            <span><strong>{grupos.length}</strong> campos</span>
+            <span>Total <strong>{fmtKg(kgTotal)} kg</strong></span>
+            <span style={{ flex: 1 }} />
+            <button onClick={pdf} style={{ padding: '6px 12px', fontSize: 12, background: S.accentLight, border: `1px solid ${S.accent}`, color: S.accent, borderRadius: 6, cursor: 'pointer', fontWeight: 600 }}>⬇ Descargar PDF</button>
+            <button onClick={imprimir} style={{ padding: '6px 12px', fontSize: 12, background: 'transparent', border: `1px solid ${S.border}`, color: S.text, borderRadius: 6, cursor: 'pointer' }}>🖨 Imprimir</button>
+          </div>
+          <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+            <thead><tr><th style={th}>Campo</th><th style={th}>Fecha</th><th style={th}>Patente</th><th style={th}>Destino</th><th style={{ ...th, textAlign: 'right' }}>Kg</th></tr></thead>
+            <tbody>
+              {grupos.map(g => (
+                <React.Fragment key={g.clave}>
+                  {g.filas.map((d, i) => (
+                    <tr key={d.id}>
+                      <td style={td_}>{i === 0 ? <strong>{nombreCampo(g)}</strong> : ''}</td>
+                      <td style={td_}>{fmtFecha(d.fecha)}</td>
+                      <td style={td_}>{d.patente}</td>
+                      <td style={td_}>{DESTINO_TXT[d.destino] || d.destino || '—'}</td>
+                      <td style={{ ...td_, textAlign: 'right', fontFamily: 'monospace' }}>{fmtKg(d.kg)}</td>
+                    </tr>
+                  ))}
+                  <tr style={{ background: S.bg }}>
+                    <td style={{ ...td_, fontWeight: 600 }} colSpan={4}>Subtotal {g.reg.campo} ({g.filas.length} camiones)</td>
+                    <td style={{ ...td_, textAlign: 'right', fontFamily: 'monospace', fontWeight: 700 }}>{fmtKg(g.kg)}</td>
+                  </tr>
+                </React.Fragment>
+              ))}
+              <tr style={{ background: S.greenLight }}>
+                <td style={{ ...td_, fontWeight: 700 }} colSpan={4}>TOTAL ({viajes} viajes)</td>
+                <td style={{ ...td_, textAlign: 'right', fontFamily: 'monospace', fontWeight: 700 }}>{fmtKg(kgTotal)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </>
+      )}
+    </div>
+  )
+}
+
 export default function Servicios({ usuario, mobile, nav }) {
   const [tab, setTab] = useState('servicios')
   const [loading, setLoading] = useState(true)
@@ -431,6 +597,7 @@ export default function Servicios({ usuario, mobile, nav }) {
   const [registroActivo, setRegistroActivo] = useState(null)
   const [mostrarArchivadosM, setMostrarArchivadosM] = useState(false)
   const [showFormReg, setShowFormReg] = useState(false)
+  const [showResumenTransp, setShowResumenTransp] = useState(false)
   const [filtroTransporte, setFiltroTransporte] = useState('')
   const [precioTonTransporte, setPrecioTonTransporte] = useState('')
   const [formReg, setFormReg] = useState({ campo: '', cliente: '', nro_lote: '', cultivo: 'Maíz', fecha: hoyLocal(), es_propio: false, campo_id: '' })
@@ -2748,11 +2915,18 @@ export default function Servicios({ usuario, mobile, nav }) {
         <div>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
             <div style={{ fontSize: 13, color: S.muted }}>Registrá descargas de cosecha sin necesidad de crear un servicio previo.</div>
-            <button onClick={() => setShowFormReg(!showFormReg)}
-              style={{ padding: '7px 14px', fontSize: 12, fontWeight: 600, background: S.accent, border: 'none', color: '#fff', borderRadius: 6, cursor: 'pointer' }}>
-              + Nuevo campo
-            </button>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button onClick={() => setShowResumenTransp(!showResumenTransp)}
+                style={{ padding: '7px 14px', fontSize: 12, fontWeight: 600, background: S.accentLight, border: `1px solid ${S.accent}`, color: S.accent, borderRadius: 6, cursor: 'pointer' }}>
+                🚛 Resumen por transporte
+              </button>
+              <button onClick={() => setShowFormReg(!showFormReg)}
+                style={{ padding: '7px 14px', fontSize: 12, fontWeight: 600, background: S.accent, border: 'none', color: '#fff', borderRadius: 6, cursor: 'pointer' }}>
+                + Nuevo campo
+              </button>
+            </div>
           </div>
+          {showResumenTransp && <ResumenTransporte registros={registros} onCerrar={() => setShowResumenTransp(false)} />}
           {showFormReg && (
             <div style={{ background: S.surface, border: `1px solid ${S.accent}`, borderRadius: 10, padding: '1.25rem', marginBottom: '1.25rem' }}>
               <div style={{ fontSize: 13, fontWeight: 600, marginBottom: '1rem' }}>Nuevo registro de campo</div>
