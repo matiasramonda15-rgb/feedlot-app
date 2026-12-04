@@ -546,6 +546,8 @@ export default function Servicios({ usuario, mobile, nav }) {
   const [editDescPatenteM, setEditDescPatenteM] = useState('')
   const [editandoSvcIdM, setEditandoSvcIdM] = useState(null)
   const [editSvcM, setEditSvcM] = useState({})
+  // Productos (semilla/fertilizante) de la orden de Agricultura de cada servicio propio, por id de orden
+  const [productosOrdenM, setProductosOrdenM] = useState({})
   // Modo sin conexión (celular): cargas pendientes de envío y datos guardados
   const online = useOnline()
   const colaTodo = useCola()
@@ -636,6 +638,7 @@ export default function Servicios({ usuario, mobile, nav }) {
     const d = c.datos
     setCampanas(d.campanas || []); setEmpleados(d.empleados || []); setContactos(d.contactos || [])
     setCampos(d.campos || []); setStockAgro(d.stockAgro || []); setServicios(d.servicios || [])
+    setProductosOrdenM(d.productosOrden || {})
     setRegistros(d.registros || []); setDescargasReg(prev => ({ ...(d.descargas || {}), ...prev }))
     setDatosDeCacheM(c.t)
     setLoading(false)
@@ -693,6 +696,22 @@ export default function Servicios({ usuario, mobile, nav }) {
       // Si se estaba mirando un campo creado sin señal y ya se envió, pasar al real
       setRegistroActivoM(prev => prev && esIdProvisorio(prev.id) && idReal(prev.id) ? (regs.find(r => r.id === idReal(prev.id)) || prev) : prev)
     }
+    // Celular: semilla y fertilizante usados en cada servicio propio reciente
+    // (están en la orden de Agricultura vinculada), para mostrarlos en la lista
+    let prodOrdenMapa = null
+    if (mobile && s) {
+      const lim = new Date(); lim.setDate(lim.getDate() - 60)
+      const limStr = `${lim.getFullYear()}-${String(lim.getMonth() + 1).padStart(2, '0')}-${String(lim.getDate()).padStart(2, '0')}`
+      const idsOrden = [...new Set(s.filter(x => x.orden_trabajo_id && (x.fecha || '').slice(0, 10) >= limStr).map(x => x.orden_trabajo_id))]
+      if (idsOrden.length) {
+        const { data: ords, error: errOrds } = await supabase.from('ordenes_trabajo').select('id, productos').in('id', idsOrden)
+        if (!errOrds) {
+          prodOrdenMapa = {}
+          ;(ords || []).forEach(o => { prodOrdenMapa[o.id] = o.productos || [] })
+          setProductosOrdenM(prodOrdenMapa)
+        }
+      } else { prodOrdenMapa = {}; setProductosOrdenM({}) }
+    }
     // Guardar en el celular lo necesario para cargar servicios sin señal
     if (mobile && s && cps) {
       const lim = new Date(); lim.setDate(lim.getDate() - 60)
@@ -704,6 +723,7 @@ export default function Servicios({ usuario, mobile, nav }) {
         servicios: (s || []).filter(x => (x.fecha || '').slice(0, 10) >= limStr),
         registros: (regs || []).filter(r => !r.archivado && !r.oculto_movil),
         descargas: descMapa || leerCache('servicios-movil')?.datos?.descargas || {},
+        productosOrden: prodOrdenMapa || leerCache('servicios-movil')?.datos?.productosOrden || {},
       })
     }
     // Cargar config mano de obra
@@ -1131,6 +1151,24 @@ export default function Servicios({ usuario, mobile, nav }) {
     // En el celular solo se ven los servicios de los últimos 60 días (los más viejos siguen en la PC)
     const limite60M = (() => { const d = new Date(); d.setDate(d.getDate() - 60); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` })()
     const serviciosRecientesM = servicios.filter(s => (s.fecha || '').slice(0, 10) >= limite60M)
+    // Semilla y fertilizante usados en un servicio propio (de su orden de
+    // Agricultura). Los silobolsas u otros productos no se muestran acá.
+    const fmtCant = n => (Number(n) || 0).toLocaleString('es-AR', { maximumFractionDigits: 2 })
+    const detalleSemillaFertM = s => {
+      if (!s.orden_trabajo_id) return []
+      return (productosOrdenM[s.orden_trabajo_id] || []).map(pr => {
+        const it = stockAgro.find(x => String(x.id) === String(pr.id))
+        const tipo = (it?.tipo || pr.tipo || '').toLowerCase()
+        const esSemilla = /semilla/.test(tipo)
+        if (!esSemilla && !/fertiliz/.test(tipo)) return null
+        const u = pr.unidad || it?.unidad || ''
+        return {
+          esSemilla, nombre: it?.insumo || pr.insumo || `Insumo #${pr.id}`,
+          total: `${fmtCant(pr.total)} ${u}`.trim(),
+          dosis: pr.dosis ? `${fmtCant(pr.dosis)} ${u}`.trim() : '',
+        }
+      }).filter(Boolean).sort((a, b) => (b.esSemilla ? 1 : 0) - (a.esSemilla ? 1 : 0))
+    }
 
     async function guardarServicioM() {
       const nombreCliente = formM.tipo_servicio === 'propio' ? 'Ramonda Hnos SA' : formM.cliente
@@ -1453,6 +1491,11 @@ export default function Servicios({ usuario, mobile, nav }) {
                             {(s.empleado1 || s.empleado2) && (
                               <div style={{ fontSize: 11, color: CM.accent, marginTop: 3 }}>👷 {[s.empleado1, s.empleado2].filter(Boolean).join(', ')}</div>
                             )}
+                            {detalleSemillaFertM(s).map((d, i) => (
+                              <div key={i} style={{ fontSize: 11, color: d.esSemilla ? CM.green : CM.amber, marginTop: 3 }}>
+                                {d.esSemilla ? '🌱' : '🧪'} {d.nombre}: <b>{d.total}</b>{d.dosis ? <span style={{ color: CM.muted }}> ({d.dosis}/ha)</span> : ''}
+                              </div>
+                            ))}
                           </div>
                           <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginLeft: 8 }}>
                             <div style={{ fontSize: 11, color: CM.muted, whiteSpace: 'nowrap' }}>
