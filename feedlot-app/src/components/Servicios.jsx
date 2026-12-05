@@ -143,7 +143,28 @@ const insumoParaLabor = (s, labor) => {
   const tipos = TIPOS_POR_LABOR[labor]
   return !tipos || tipos.some(t => (s.tipo || '').toLowerCase().includes(t))
 }
-const insumosParaLabor = (stock, labor) => (stock || []).filter(s => insumoParaLabor(s, labor))
+// ── Curasemilla automático (igual que en Agricultura) ──
+// Un curasemilla con "kg de semilla por unidad" cargado (Rizo Pack: 1 dosis =
+// 50 kg, caja de 60 dosis = 3.000 kg) se calcula solo en las siembras con los
+// kg de semilla cargados: nadie lo tiene que escribir a mano.
+const esCuraS = s => /cura/i.test(s?.tipo || '')
+const esSemillaKgS = s => s && /semilla/i.test(s.tipo || '') && !esCuraS(s) && (s.unidad || '').toLowerCase() === 'kg'
+const curasConFactor = stock => (stock || []).filter(x => esCuraS(x) && parseFloat(x.kg_semilla_por_unidad) > 0)
+// Devuelve { productos (sin curasemilla a mano, con la línea automática), cura }
+function conCurasemillaAuto(productos, stockAgro, labor) {
+  const prods = productos || []
+  const curas = curasConFactor(stockAgro)
+  if (labor !== 'Siembra' || !curas.length) return { productos: prods, cura: null }
+  const sinCura = prods.filter(p => !p.auto_cura && !esCuraS((stockAgro || []).find(x => String(x.id) === String(p.id))))
+  const kgSem = sinCura.reduce((a, p) => esSemillaKgS((stockAgro || []).find(x => String(x.id) === String(p.id))) ? a + (parseFloat(String(p.total ?? '').replace(',', '.')) || 0) : a, 0)
+  if (kgSem <= 0) return { productos: sinCura, cura: null }
+  const it = curas.find(c => parseFloat(c.cantidad) > 0) || curas[0]
+  const total = Math.round(kgSem / parseFloat(it.kg_semilla_por_unidad) * 100) / 100
+  const linea = { id: String(it.id), total: String(total), unidad: it.unidad || '', ancla: 'total', auto_cura: true }
+  return { productos: [...sinCura, linea], cura: { item: it, total, kgSem } }
+}
+// En siembra el curasemilla no se elige a mano si se calcula solo
+const insumosParaLabor = (stock, labor) => (stock || []).filter(s => insumoParaLabor(s, labor) && !(labor === 'Siembra' && esCuraS(s) && parseFloat(s.kg_semilla_por_unidad) > 0))
   .sort((a, b) => (a.tipo || '').localeCompare(b.tipo || '') || (a.insumo || '').localeCompare(b.insumo || ''))
 const fmtStockAgro = s => `${(parseFloat(s?.cantidad) || 0).toLocaleString('es-AR', { maximumFractionDigits: 2 })} ${s?.unidad || ''}`.trim()
 const opcionInsumo = s => `${s.insumo} · ${s.tipo || ''} — disponible: ${fmtStockAgro(s)}`
@@ -173,7 +194,7 @@ async function registrarSiembraEnCampana(supabase, { ordenId, campanaId, campoId
   if (!ordenId || !campanaId || !campoId) return
   const cultivoAgro = CULTIVO_AGRO[cultivo] || 'Otro'
   const variedades = (productos || []).map(p => (stockAgro || []).find(x => String(x.id) === String(p.id)))
-    .filter(it => it && /semilla/i.test(it.tipo || '')).map(it => (it.insumo || '').trim())
+    .filter(it => it && /semilla/i.test(it.tipo || '') && !esCuraS(it)).map(it => (it.insumo || '').trim())
   let q = supabase.from('plan_cultivos').select('id, fecha_siembra, superficie_ha, variedad').eq('campana_id', campanaId).eq('campo_id', campoId).eq('cultivo', cultivoAgro)
   q = loteId ? q.eq('lote_id', loteId) : q.is('lote_id', null)
   const { data: existentes } = await q.limit(1)
@@ -207,7 +228,7 @@ async function registrarSiembraEnCampana(supabase, { ordenId, campanaId, campoId
 // reintentar no se vuelve a crear el servicio ni a descontar dos veces stock.
 function armarPayloadServicio(f, { campos, stockAgro, usuarioId }) {
   const campo = campos.find(c => c.id === parseInt(f.campo_id))
-  const productosUsados = (f.productos || []).filter(p => p.id && parseFloat(p.total) > 0)
+  const productosUsados = conCurasemillaAuto((f.productos || []).filter(p => p.id && parseFloat(p.total) > 0), stockAgro, f.labor).productos
   return {
     f: { ...f, productos: productosUsados },
     campoNombre: f.esParaAgricultura ? (campo?.nombre || '') : f.campo,
@@ -256,7 +277,7 @@ async function enviarServicio(p, progreso, guardarProgreso) {
       descripcion: `Cargado desde Servicios (celular) — ${f.labor}`,
       proveedor: null, es_propia: true,
       superficie_ha_real: parseFloat(f.hectareas) || null,
-      productos: productosValidos.map(pr => ({ id: pr.id, total: pr.total, dosis: parseFloat(f.hectareas) > 0 ? String(Math.round(parseFloat(pr.total) / parseFloat(f.hectareas) * 1000) / 1000) : null, ...precioDelDia(p.stockUsado, pr.id) })),
+      productos: productosValidos.map(pr => ({ id: pr.id, total: pr.total, dosis: parseFloat(f.hectareas) > 0 ? String(Math.round(parseFloat(pr.total) / parseFloat(f.hectareas) * 1000) / 1000) : null, ...(pr.auto_cura ? { auto_cura: true, ancla: 'total', unidad: pr.unidad, dosis_exacta: parseFloat(f.hectareas) > 0 ? parseFloat(pr.total) / parseFloat(f.hectareas) : null } : {}), ...precioDelDia(p.stockUsado, pr.id) })),
       costo_total: costoNum, costo_ha: (costoNum && f.hectareas) ? Math.round(costoNum / parseFloat(f.hectareas)) : null,
       estado: 'completado', estado_pago: costoNum ? 'pagado' : 'pendiente',
       observaciones: `Servicio interno #${progreso.servicioId} — usa maquinaria de Servicios`,
@@ -349,6 +370,18 @@ registrarProcesador('mercaderia-descarga', enviarDescargaMercaderia)
 // Junta en una sola hoja los camiones de una misma patente/transportista
 // (ej. GELO) de todos los registros de mercadería, con subtotal por campo.
 const DESTINO_TXT = { bolsa_propia: 'Bolsa propia', acopio: 'Acopio' }
+// Línea informativa del curasemilla que se va a descontar solo
+function AvisoCuraAuto({ productos, stockAgro, labor, color, fondo, fs }) {
+  const { cura } = conCurasemillaAuto((productos || []).filter(p => p.id), stockAgro, labor)
+  if (!cura) return null
+  const n = v => v.toLocaleString('es-AR', { maximumFractionDigits: 2 })
+  return (
+    <div style={{ fontSize: fs, color, background: fondo, border: `1px solid ${color}`, borderRadius: 8, padding: '8px 10px', margin: '4px 0 10px' }}>
+      🔗 Curasemilla automático: <b>{n(cura.total)} {cura.item.unidad}</b> de {cura.item.insumo} ({n(cura.kgSem)} kg de semilla ÷ {n(parseFloat(cura.item.kg_semilla_por_unidad))} kg por {cura.item.unidad || 'unidad'})
+    </div>
+  )
+}
+
 function fmtKg(n) { return (Number(n) || 0).toLocaleString('es-AR') }
 function fmtFecha(f) { return f ? new Date(f + 'T12:00:00').toLocaleDateString('es-AR') : '—' }
 
@@ -843,7 +876,7 @@ export default function Servicios({ usuario, mobile, nav }) {
     // Si todavía no hay precio, los dos quedan "pendiente" hasta completarlo.
     if (f.esParaAgricultura) {
       const tipoOrdenMap = { 'Siembra': 'Siembra', 'Cosecha': 'Cosecha', 'Pulverización': 'Pulverizacion', 'Fertilización': 'Fertilizacion', 'Roturación': 'Labranza', 'Rastreo': 'Labranza', 'Flete': 'Otro', 'Otro': 'Otro' }
-      const productosValidos = f.productos.filter(p => p.id && parseFloat(p.total) > 0)
+      const productosValidos = conCurasemillaAuto(f.productos.filter(p => p.id && parseFloat(p.total) > 0), stockAgro, f.labor).productos
       const { data: ordenCreada, error: errOrden } = await supabase.from('ordenes_trabajo').insert({
         campo_id: parseInt(f.campo_id), lote_id: f.lote_id ? parseInt(f.lote_id) : null,
         campana_id: f.campana_id ? parseInt(f.campana_id) : null,
@@ -851,7 +884,7 @@ export default function Servicios({ usuario, mobile, nav }) {
         descripcion: `Cargado desde Servicios — ${f.labor}`,
         proveedor: null, es_propia: true,
         superficie_ha_real: parseFloat(f.hectareas) || null,
-        productos: productosValidos.map(p => ({ id: p.id, total: p.total, dosis: parseFloat(f.hectareas) > 0 ? String(Math.round(parseFloat(p.total) / parseFloat(f.hectareas) * 1000) / 1000) : null, ...precioDelDia(stockAgro, p.id) })),
+        productos: productosValidos.map(p => ({ id: p.id, total: p.total, dosis: parseFloat(f.hectareas) > 0 ? String(Math.round(parseFloat(p.total) / parseFloat(f.hectareas) * 1000) / 1000) : null, ...(p.auto_cura ? { auto_cura: true, ancla: 'total', unidad: p.unidad, dosis_exacta: parseFloat(f.hectareas) > 0 ? parseFloat(p.total) / parseFloat(f.hectareas) : null } : {}), ...precioDelDia(stockAgro, p.id) })),
         costo_total: costoNum, costo_ha: (costoNum && f.hectareas) ? Math.round(costoNum / parseFloat(f.hectareas)) : null,
         estado: 'completado', estado_pago: costoNum ? 'pagado' : 'pendiente',
         observaciones: `Servicio interno #${servicioCreado?.id} — usa maquinaria de Servicios`,
@@ -1420,6 +1453,7 @@ export default function Servicios({ usuario, mobile, nav }) {
                     </div>
                     )
                   })}
+                  <AvisoCuraAuto productos={formM.productos} stockAgro={stockAgro} labor={formM.labor} color={CM.green} fondo={CM.greenLight} fs={12} />
                   <button onClick={() => setFormM({...formM, productos: [...formM.productos, { id: '', total: '' }]})}
                     style={{ padding: '9px 14px', fontSize: 13, background: 'transparent', border: `1px dashed ${CM.border}`, color: CM.muted, borderRadius: 8, cursor: 'pointer', marginBottom: 12, width: '100%' }}>
                     + Agregar producto
@@ -2038,6 +2072,7 @@ export default function Servicios({ usuario, mobile, nav }) {
                     </div>
                     )
                   })}
+                  <AvisoCuraAuto productos={form.productos} stockAgro={stockAgro} labor={form.labor} color="#1D7A4F" fondo="#E6F4EC" fs={12} />
                   <button onClick={() => setForm({ ...form, productos: [...form.productos, { id: '', total: '' }] })}
                     style={{ padding: '5px 12px', fontSize: 12, background: 'transparent', border: `1px dashed ${S.border}`, color: S.muted, borderRadius: 6, cursor: 'pointer' }}>
                     + Agregar producto
