@@ -724,6 +724,36 @@ export default function Reportes({ usuario }) {
   })
   const lecturasIngresoSinPar = caravanasLecturas.filter(l => l.tipo === 'ingreso' && !paresCaravana.some(p => p.numero_caravana === l.numero_caravana)).length
   const lecturasVentaSinPar = caravanasLecturas.filter(l => l.tipo === 'venta' && !paresCaravana.some(p => p.numero_caravana === l.numero_caravana)).length
+  // Cobertura por venta: cuántos animales vendidos tenían caravana leída y
+  // cuántos de esos tienen su lectura de ingreso. No todos entran con
+  // caravana, así que "sin par" no siempre es un error de lectura.
+  // Las ventas partidas en varios corrales (mismo grupo_venta_id) van juntas.
+  const numerosIngreso = new Set(caravanasLecturas.filter(l => l.tipo === 'ingreso').map(l => l.numero_caravana))
+  const coberturaVentas = (() => {
+    const grupos = {}
+    caravanasLecturas.filter(l => l.tipo === 'venta' && l.venta_id != null).forEach(l => {
+      const v = ventas.find(x => x.id === l.venta_id)
+      const key = v?.grupo_venta_id || `v${l.venta_id}`
+      if (!grupos[key]) {
+        const filas = v?.grupo_venta_id ? ventas.filter(x => x.grupo_venta_id === v.grupo_venta_id) : (v ? [v] : [])
+        grupos[key] = {
+          key,
+          comprador: v?.comprador || '—',
+          vendidos: filas.reduce((s, f) => s + (parseInt(f.cantidad) || 0), 0),
+          leidas: new Set(), conIngreso: 0, fecha: l.fecha,
+        }
+      }
+      const g = grupos[key]
+      if (!g.leidas.has(l.numero_caravana)) {
+        g.leidas.add(l.numero_caravana)
+        if (numerosIngreso.has(l.numero_caravana)) g.conIngreso++
+      }
+      if (l.fecha && (!g.fecha || l.fecha > g.fecha)) g.fecha = l.fecha
+    })
+    return Object.values(grupos)
+      .map(g => ({ ...g, leidas: g.leidas.size }))
+      .sort((a, b) => String(b.fecha || '').localeCompare(String(a.fecha || '')))
+  })()
   // Bandas de peso de ingreso, para ver si el GDP real cambia según qué tan
   // liviano/pesado entra el animal.
   const BANDAS_PESO_INGRESO = [
@@ -1976,6 +2006,36 @@ export default function Reportes({ usuario }) {
             Medido animal por animal (ingreso → venta), no estimado por flujo — se arma solo cuando el mismo número de
             caravana aparece en una lectura de ingreso y una de venta. El peso de venta se desbasta con el mismo % que se cargó en esa venta.
           </div>
+
+          {coberturaVentas.length > 0 && (
+            <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 10, padding: '1.25rem', marginBottom: '1.5rem' }}>
+              <div style={{ fontSize: 12, fontWeight: 700, color: S.muted, textTransform: 'uppercase', marginBottom: 4 }}>Cobertura de caravanas por venta</div>
+              <div style={{ fontSize: 11, color: S.hint, marginBottom: '1rem' }}>
+                No todos los animales entran con caravana, y los lotes anteriores al 19/09 no tienen lectura de ingreso: "sin ingreso" no es necesariamente un error.
+              </div>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                <thead>
+                  <tr>
+                    {['Fecha', 'Comprador', 'Vendidos', 'Con caravana', 'Con ingreso', 'Sin ingreso'].map(h => (
+                      <th key={h} style={{ padding: '6px 10px', textAlign: h === 'Fecha' || h === 'Comprador' ? 'left' : 'right', fontWeight: 600, color: S.muted, fontSize: 10, textTransform: 'uppercase', borderBottom: `1px solid ${S.border}` }}>{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {coberturaVentas.map(c => (
+                    <tr key={c.key} style={{ borderBottom: `1px solid ${S.border}` }}>
+                      <td style={{ padding: '6px 10px', fontFamily: 'monospace' }}>{c.fecha ? new Date(c.fecha + 'T12:00:00').toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }) : '—'}</td>
+                      <td style={{ padding: '6px 10px' }}>{c.comprador}</td>
+                      <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace' }}>{c.vendidos || '—'}</td>
+                      <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace' }}>{c.vendidos ? `${c.leidas} de ${c.vendidos}` : c.leidas}</td>
+                      <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: c.conIngreso > 0 ? S.green : S.hint }}>{c.conIngreso}</td>
+                      <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', color: S.hint }}>{c.leidas - c.conIngreso}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
 
           {totalPares === 0 ? (
             <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 10, padding: '3rem', textAlign: 'center', color: S.hint, fontSize: 13 }}>
