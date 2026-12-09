@@ -2312,10 +2312,10 @@ function SeccionComparativa({ S, fm, fM, anio, actividades, ingresoTotal, invers
   const maxAbs = Math.max(1, ...ultimos12.flatMap(mes => actividades.map(a => Math.abs((a.mensual.find(m => m.mes === mes)?.resultado) || 0))))
 
   // Ganancia neta por actividad, mes a mes, desde el mes elegido. Por
-  // defecto desde agosto 2026: antes no estaban cargadas todas las
+  // defecto desde septiembre 2026: antes no estaban cargadas todas las
   // actividades completas y los números no son comparables.
   const nombreMes = mes => `${new Date(mes + '-01T12:00:00').toLocaleDateString('es-AR', { month: 'long' })} ${mes.slice(0, 4)}`
-  const [desdeTabla, setDesdeTabla] = useState(() => { try { return localStorage.getItem('reportes-ganancia-desde') || '2026-08' } catch { return '2026-08' } })
+  const [desdeTabla, setDesdeTabla] = useState(() => { try { return localStorage.getItem('reportes-ganancia-desde') || '2026-09' } catch { return '2026-09' } })
   function cambiarDesde(v) {
     setDesdeTabla(v)
     try { localStorage.setItem('reportes-ganancia-desde', v) } catch { /* sin storage */ }
