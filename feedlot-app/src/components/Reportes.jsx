@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, Fragment } from 'react'
 import { supabase } from '../supabase'
 import { Loader } from './UI'
 import { calcularIndicadoresFeedlot, promMovil } from '../shared/gdpLogic'
@@ -65,6 +65,13 @@ export default function Reportes({ usuario }) {
   const [dolarHoy, setDolarHoy] = useState(null)
   const [ordenesAgro, setOrdenesAgro] = useState([])
   const [arriendosAgro, setArriendosAgro] = useState([])
+  // Moneda de toda la pestaña de Reportes. Todo se calcula en pesos y, si se
+  // elige USD, se divide por UNA sola cotización (la que se ve arriba), no
+  // por el dólar del día de cada operación. La cotización arranca con la de
+  // Agricultura; se puede cambiar solo para mirar, o guardarla.
+  const [moneda, setMoneda] = useState(() => { try { return localStorage.getItem('reportes-moneda') || 'ARS' } catch { return 'ARS' } })
+  const [cotizVista, setCotizVista] = useState('')
+  const [guardandoCotiz, setGuardandoCotiz] = useState(false)
 
   useEffect(() => { cargar() }, [])
 
@@ -99,6 +106,7 @@ export default function Reportes({ usuario }) {
     setOrdenesAgro(otAgro || [])
     setArriendosAgro(arrAgro || [])
     setDolarHoy(parseFloat(dolarCfg?.valor) || null)
+    setCotizVista(v => v || (dolarCfg?.valor ? String(parseFloat(dolarCfg.valor)) : ''))
     setAjustesStock(ajs || [])
     setFletes(fle || [])
     setCorrales((c || []).sort((a, b) => parseInt(a.numero) - parseInt(b.numero)))
@@ -990,6 +998,39 @@ export default function Reportes({ usuario }) {
   const resultadoTotalEmpresa = actividadesComparativa.reduce((s, a) => s + a.anual.resultado, 0)
   const indiceTotalEmpresa = inversionTotalEmpresa > 0 ? (resultadoTotalEmpresa / inversionTotalEmpresa * 100) : null
 
+  // ── Moneda: formateadores para toda la pestaña ──
+  const cotiz = parseFloat(String(cotizVista).replace(',', '.')) || 0
+  const enUsd = moneda === 'USD' && cotiz > 0
+  const simb = enUsd ? 'US$' : '$'
+  // Monto completo: $1.234.567 o US$ 881 (con decimales si es chico, ej. $/kg)
+  const fm = (n) => {
+    if (n == null || isNaN(n)) return '—'
+    if (!enUsd) return `$${Math.round(n).toLocaleString('es-AR')}`
+    const v = n / cotiz
+    const d = Math.abs(v) < 1 ? 3 : Math.abs(v) < 100 ? 2 : 0
+    return `US$ ${v.toLocaleString('es-AR', { minimumFractionDigits: d, maximumFractionDigits: d })}`
+  }
+  // Monto abreviado: $12.3M o US$ 8.8k / US$ 1.2M
+  const fM = (n, dec = 1) => {
+    if (n == null || isNaN(n)) return '—'
+    if (!enUsd) return `$${(n / 1000000).toFixed(dec)}M`
+    const v = n / cotiz
+    return Math.abs(v) >= 1000000 ? `US$ ${(v / 1000000).toFixed(dec)}M` : `US$ ${(v / 1000).toFixed(dec)}k`
+  }
+  function cambiarMoneda(m) {
+    if (m === 'USD' && !(cotiz > 0)) { alert('Cargá la cotización del dólar para ver en USD'); return }
+    setMoneda(m)
+    try { localStorage.setItem('reportes-moneda', m) } catch { /* sin storage */ }
+  }
+  async function guardarCotizacion() {
+    if (!(cotiz > 0)) return
+    setGuardandoCotiz(true)
+    const { error } = await supabase.from('configuracion').upsert({ clave: 'cotizacion_dolar_agro', valor: String(cotiz) }, { onConflict: 'clave' })
+    setGuardandoCotiz(false)
+    if (error) { alert('No se pudo guardar la cotización: ' + error.message); return }
+    setDolarHoy(cotiz)
+  }
+
   if (loading) return <Loader />
 
   const corralesActivos = corrales.filter(c => c.rol !== 'libre')
@@ -1012,6 +1053,23 @@ export default function Reportes({ usuario }) {
       <div style={{ fontSize: 20, fontWeight: 600, marginBottom: 3 }}>Reportes</div>
       <div style={{ fontSize: 12, color: S.muted, fontFamily: 'monospace', marginBottom: '1.25rem' }}>
         Análisis de performance · {new Date().getFullYear()}
+      </div>
+
+      {/* Moneda de los reportes: pesos o dólares, con la cotización a mano */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', background: '#EAF4EC', border: '1px solid #97C459', borderRadius: 8, padding: '8px 14px', marginBottom: '1rem' }}>
+        <span style={{ fontSize: 13 }}>💵 Cotización del dólar:</span>
+        <input type="number" value={cotizVista} onChange={e => setCotizVista(e.target.value)} placeholder="ej. 1450"
+          style={{ width: 100, padding: '4px 8px', border: '1px solid #97C459', borderRadius: 5, fontSize: 13, fontFamily: 'monospace' }} />
+        {cotiz > 0 && cotiz !== dolarHoy && (
+          <button onClick={guardarCotizacion} disabled={guardandoCotiz} title="Guarda esta cotización como la del sistema (la misma que usa Agricultura)"
+            style={{ padding: '4px 10px', fontSize: 12, fontWeight: 600, background: S.green, border: 'none', color: '#fff', borderRadius: 5, cursor: 'pointer' }}>{guardandoCotiz ? 'Guardando…' : 'Guardar'}</button>
+        )}
+        <div style={{ display: 'flex', border: `1px solid ${S.border}`, borderRadius: 6, overflow: 'hidden', marginLeft: 'auto' }}>
+          {['ARS', 'USD'].map(m => (
+            <button key={m} onClick={() => cambiarMoneda(m)} style={{ padding: '6px 14px', fontSize: 12, fontWeight: 600, border: 'none', cursor: 'pointer', background: (m === 'USD') === enUsd ? S.accent : S.surface, color: (m === 'USD') === enUsd ? '#fff' : S.muted }}>{m === 'USD' ? 'USD' : 'Pesos'}</button>
+          ))}
+        </div>
+        {enUsd && <div style={{ width: '100%', fontSize: 11, color: S.muted }}>En dólares: todos los montos de Reportes se pasan a USD con esta cotización (una sola para todo, no el dólar del día de cada operación). La calculadora de compra sigue en pesos.</div>}
       </div>
 
       {/* Selector de actividad */}
@@ -1095,13 +1153,13 @@ export default function Reportes({ usuario }) {
                   <Stat label="Peso prom. ingreso" val={`${Math.round(mesActual.pesoProm_ingreso)} kg`} sub={`${mesActual.cabIngresadas} animales`} />
                   <Stat label="Peso prom. venta" val={`${Math.round(mesActual.pesoProm_venta)} kg`} sub={`desbastado · ${Math.round(mesActual.pesoProm_venta_vivo || 0)} kg vivo · ${mesActual.cabVendidas} animales`} />
                   <Stat label="Existencia promedio (feedlot)" val={Math.round(mesActual.existenciaPromedio)} sub={`total de cabezas · inicio: ${Math.round(mesActual.stockInicial)} → fin: ${Math.round(mesActual.stockFinal)}`} />
-                  <Stat label="Ganancia por ternero" val={gananciaPromedioPorAnimal !== null ? `$${Math.round(gananciaPromedioPorAnimal).toLocaleString('es-AR')}` : '—'} sub={animGanancia > 0 ? `esperada · compras de 60 días llevadas a ${Math.round(pesoVentaProm)} kg` : 'promedios de 60 días y 3 meses cerrados'} color={gananciaPromedioPorAnimal >= 0 ? S.green : S.red} />
+                  <Stat label="Ganancia por ternero" val={gananciaPromedioPorAnimal !== null ? fm(gananciaPromedioPorAnimal) : '—'} sub={animGanancia > 0 ? `esperada · compras de 60 días llevadas a ${Math.round(pesoVentaProm)} kg` : 'promedios de 60 días y 3 meses cerrados'} color={gananciaPromedioPorAnimal >= 0 ? S.green : S.red} />
                 </div>
                 {/* Ganancia esperada por lote de compra */}
                 {gananciaEsperadaLotes.length > 0 && (
                   <div style={{ marginTop: 12, border: `1px solid ${S.border}`, borderRadius: 8, overflow: 'auto' }}>
                     <div style={{ padding: '8px 12px', fontSize: 12, fontWeight: 600, background: S.bg }}>
-                      Ganancia esperada por lote de compra <span style={{ fontWeight: 400, color: S.muted }}>· últimos 60 días · llevados a {Math.round(pesoVentaProm)} kg con GDP {gdpCiclo.toFixed(2)} kg/día · costo diario ${Math.round(costoOperativoDiarioPorAnimal).toLocaleString('es-AR')}</span>
+                      Ganancia esperada por lote de compra <span style={{ fontWeight: 400, color: S.muted }}>· últimos 60 días · llevados a {Math.round(pesoVentaProm)} kg con GDP {gdpCiclo.toFixed(2)} kg/día · costo diario {fm(costoOperativoDiarioPorAnimal)}</span>
                     </div>
                     <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
                       <thead><tr>{['Lote', 'Ingreso', 'Cab.', 'Peso ingreso', 'Costo por animal', 'Flete', 'Días necesarios', 'Alimento y estructura', 'Ganancia esperada', 'Rentab.', 'Anual'].map(h => <th key={h} style={{ padding: '6px 10px', textAlign: h === 'Lote' ? 'left' : 'right', fontSize: 10, color: S.muted, fontWeight: 600, textTransform: 'uppercase', borderBottom: `1px solid ${S.border}` }}>{h}</th>)}</tr></thead>
@@ -1112,12 +1170,12 @@ export default function Reportes({ usuario }) {
                             <td style={{ padding: '6px 10px', textAlign: 'right' }}>{g.lote.fecha_ingreso ? new Date(g.lote.fecha_ingreso + 'T12:00:00').toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }) : '—'}</td>
                             <td style={{ padding: '6px 10px', textAlign: 'right' }}>{g.lote.cantidad}</td>
                             <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace' }}>{Math.round(g.pesoIng)} kg</td>
-                            <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace' }}>${Math.round(g.costoAnimal).toLocaleString('es-AR')}</td>
-                            <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', color: g.fleteEstimado ? S.hint : S.text }} title={g.fleteEstimado ? 'Sin flete cargado para este lote: promedio de los últimos 60 días' : 'Flete cargado para este lote'}>${Math.round(g.flete).toLocaleString('es-AR')}{g.fleteEstimado ? '*' : ''}</td>
+                            <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace' }}>{fm(g.costoAnimal)}</td>
+                            <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', color: g.fleteEstimado ? S.hint : S.text }} title={g.fleteEstimado ? 'Sin flete cargado para este lote: promedio de los últimos 60 días' : 'Flete cargado para este lote'}>{fm(g.flete)}{g.fleteEstimado ? '*' : ''}</td>
                             <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace' }}>{Math.round(g.diasNec)}</td>
-                            <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace' }}>${Math.round(g.costoMantener).toLocaleString('es-AR')}</td>
-                            <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: g.ganancia >= 0 ? S.green : S.red }}>${Math.round(g.ganancia).toLocaleString('es-AR')}</td>
-                            <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', color: (g.rentab || 0) >= 0 ? S.text : S.red }} title={`Ganancia ÷ inversión por animal ($${Math.round(g.inversion).toLocaleString('es-AR')})`}>{g.rentab != null ? `${(g.rentab * 100).toFixed(1)}%` : '—'}</td>
+                            <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace' }}>{fm(g.costoMantener)}</td>
+                            <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: g.ganancia >= 0 ? S.green : S.red }}>{fm(g.ganancia)}</td>
+                            <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', color: (g.rentab || 0) >= 0 ? S.text : S.red }} title={`Ganancia ÷ inversión por animal (${fm(g.inversion)})`}>{g.rentab != null ? `${(g.rentab * 100).toFixed(1)}%` : '—'}</td>
                             <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: (g.rentabAnual || 0) >= 0 ? S.green : S.red }} title={`${(g.rentab * 100).toFixed(1)}% en ${Math.round(g.diasNec)} días, llevado a 365 días`}>{g.rentabAnual != null ? `${(g.rentabAnual * 100).toFixed(0)}%` : '—'}</td>
                           </tr>
                         ))}
@@ -1137,13 +1195,13 @@ export default function Reportes({ usuario }) {
                         })()}
                       </tbody>
                     </table>
-                    <div style={{ padding: '6px 12px', fontSize: 11, color: S.muted }}>Valor de venta por animal: ${Math.round(ingresoPromedioPorAnimalVendido).toLocaleString('es-AR')} (ventas de los últimos 60 días). La ganancia por ternero de arriba es el promedio de estos lotes, ponderado por cabezas. Flete con * = el lote no tiene flete cargado (se usa el promedio). Rentab. = ganancia ÷ (costo del animal + flete + alimento y estructura). Anual = esa rentabilidad llevada a 365 días según los días que tarda la tropa (simple, sin capitalizar): sirve para comparar tropas que salen en 90 días con las que salen en 200. No incluye costo financiero, impuestos ni amortizaciones.</div>
+                    <div style={{ padding: '6px 12px', fontSize: 11, color: S.muted }}>Valor de venta por animal: {fm(ingresoPromedioPorAnimalVendido)} (ventas de los últimos 60 días). La ganancia por ternero de arriba es el promedio de estos lotes, ponderado por cabezas. Flete con * = el lote no tiene flete cargado (se usa el promedio). Rentab. = ganancia ÷ (costo del animal + flete + alimento y estructura). Anual = esa rentabilidad llevada a 365 días según los días que tarda la tropa (simple, sin capitalizar): sirve para comparar tropas que salen en 90 días con las que salen en 200. No incluye costo financiero, impuestos ni amortizaciones.</div>
                   </div>
                 )}
                 {/* Resultado real de los últimos 3 meses cerrados */}
                 {resultadoReal && (() => {
                   const r = resultadoReal
-                  const $m = x => `${x < 0 ? '−' : ''}$${Math.abs(Math.round(x)).toLocaleString('es-AR')}`
+                  const $m = x => `${x < 0 ? '−' : ''}${fm(Math.abs(x))}`
                   const fila = (t, x, sub, fuerte) => (
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '5px 0', borderTop: `1px solid ${S.border}`, fontSize: 13, fontWeight: fuerte ? 700 : 400 }}>
                       <span>{t}{sub && <span style={{ fontWeight: 400, color: S.hint, fontSize: 11 }}> · {sub}</span>}</span>
@@ -1163,7 +1221,7 @@ export default function Reportes({ usuario }) {
                       {fila('Sueldos', -r.mo)}
                       {fila('Gastos generales', -r.gastos)}
                       {r.amort > 0 && fila('Amortización de máquinas y equipos', -r.amort, 'según Activos (valor de reposición USD al dólar de hoy, si está cargado)')}
-                      {fila('Cambio en la hacienda de los corrales', r.varHacienda, `${Math.round(r.stockIni)} → ${Math.round(r.stockFin)} cab.${r.muertesP ? ` (${r.muertesP} muerte${r.muertesP !== 1 ? 's' : ''})` : ''} × $${Math.round(r.valorCab).toLocaleString('es-AR')} (reposición)`)}
+                      {fila('Cambio en la hacienda de los corrales', r.varHacienda, `${Math.round(r.stockIni)} → ${Math.round(r.stockFin)} cab.${r.muertesP ? ` (${r.muertesP} muerte${r.muertesP !== 1 ? 's' : ''})` : ''} × ${fm(r.valorCab)} (reposición)`)}
                       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '8px 0 2px', borderTop: `2px solid ${S.text}`, fontSize: 15, fontWeight: 700 }}>
                         <span>Resultado del período</span>
                         <span style={{ fontFamily: 'monospace', color: r.resultado < 0 ? S.red : S.green }}>{$m(r.resultado)} <span style={{ fontSize: 12, fontWeight: 400, color: S.muted }}>· {$m(r.resultado / r.meses)} por mes{r.cabVend ? ` · ${$m(r.resultado / r.cabVend)} por animal vendido` : ''}</span></span>
@@ -1384,7 +1442,7 @@ export default function Reportes({ usuario }) {
                       <div key={dieta} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, padding: '3px 0' }}>
                         <span style={{ color: S.muted, textTransform: 'capitalize' }}>{dieta}</span>
                         <span style={{ fontFamily: 'monospace', fontWeight: 600, color: d?.precio ? (d.completo ? S.text : S.amber) : S.hint }}>
-                          {d?.precio ? `$${Math.round(d.precio).toLocaleString('es-AR')}/kg${!d.completo ? ' *' : ''}` : '—'}
+                          {d?.precio ? `${fm(d.precio)}/kg${!d.completo ? ' *' : ''}` : '—'}
                         </span>
                       </div>
                     )
@@ -1410,10 +1468,10 @@ export default function Reportes({ usuario }) {
               const gdpParaCosto = gdpEstimado || gdpGlobal
               const costoPorKgProd = gdpParaCosto && costoPorAnimal ? costoPorAnimal / gdpParaCosto : null
               return [
-                { label: 'Costo alim. total (30d)', val: totalCostoAlim > 0 ? `$${Math.round(totalCostoAlim).toLocaleString('es-AR')}` : '—', sub: precioPromAlim ? `$${Math.round(precioPromAlim).toLocaleString('es-AR')}/kg prom. ponderado` : 'sin precio de referencia en stock' },
-                { label: 'Costo por animal/día', val: costoPorAnimal ? `$${Math.round(costoPorAnimal / 30).toLocaleString('es-AR')}` : '—', sub: 'promedio últimos 30 días' },
+                { label: 'Costo alim. total (30d)', val: totalCostoAlim > 0 ? fm(totalCostoAlim) : '—', sub: precioPromAlim ? `${fm(precioPromAlim)}/kg prom. ponderado` : 'sin precio de referencia en stock' },
+                { label: 'Costo por animal/día', val: costoPorAnimal ? fm(costoPorAnimal / 30) : '—', sub: 'promedio últimos 30 días' },
                 { label: 'Kg alimento total', val: totalKgAlim > 0 ? totalKgAlim.toLocaleString('es-AR') + ' kg' : '—', sub: 'últimos 30 días' },
-                { label: 'Costo por kg producido', val: costoPorKgProd ? `$${Math.round(costoPorKgProd).toLocaleString('es-AR')}` : '—', sub: gdpParaCosto ? `costo alim. / ${gdpParaCosto.toFixed(2)} kg/d ganados` : 'sin ganancia diaria calculable todavía' },
+                { label: 'Costo por kg producido', val: costoPorKgProd ? fm(costoPorKgProd) : '—', sub: gdpParaCosto ? `costo alim. / ${gdpParaCosto.toFixed(2)} kg/d ganados` : 'sin ganancia diaria calculable todavía' },
               ]
             })().map((m, i) => <Stat key={i} {...m} />)}
           </div>
@@ -1449,12 +1507,12 @@ export default function Reportes({ usuario }) {
                           <td style={{ padding: '10px 12px', fontWeight: 600, fontFamily: 'monospace' }}>C-{num}</td>
                           <td style={{ padding: '10px 12px', fontFamily: 'monospace' }}>{animales}</td>
                           <td style={{ padding: '10px 12px', fontFamily: 'monospace', color: S.muted }}>{diasCount}</td>
-                          <td style={{ padding: '10px 12px', fontFamily: 'monospace', fontWeight: 600 }}>${Math.round(datos.totalCosto).toLocaleString('es-AR')}</td>
-                          <td style={{ padding: '10px 12px', fontFamily: 'monospace' }}>${Math.round(costoDia).toLocaleString('es-AR')}</td>
-                          <td style={{ padding: '10px 12px', fontFamily: 'monospace', color: S.accent }}>{costoAnimalDia ? `$${Math.round(costoAnimalDia).toLocaleString('es-AR')}` : '—'}</td>
+                          <td style={{ padding: '10px 12px', fontFamily: 'monospace', fontWeight: 600 }}>{fm(datos.totalCosto)}</td>
+                          <td style={{ padding: '10px 12px', fontFamily: 'monospace' }}>{fm(costoDia)}</td>
+                          <td style={{ padding: '10px 12px', fontFamily: 'monospace', color: S.accent }}>{costoAnimalDia ? fm(costoAnimalDia) : '—'}</td>
                           <td style={{ padding: '10px 12px', fontFamily: 'monospace', color: S.muted }}>{Math.round(datos.totalKg).toLocaleString('es-AR')} kg</td>
                           <td style={{ padding: '10px 12px', fontFamily: 'monospace', color: costoKgProd ? S.purple : S.hint, fontWeight: costoKgProd ? 600 : 400 }}>
-                            {costoKgProd ? `$${Math.round(costoKgProd).toLocaleString('es-AR')}` : '—'}
+                            {costoKgProd ? fm(costoKgProd) : '—'}
                           </td>
                         </tr>
                       )
@@ -1472,7 +1530,7 @@ export default function Reportes({ usuario }) {
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
                 <thead>
                   <tr style={{ background: S.bg }}>
-                    {['Insumo', 'Stock actual', 'Precio ref. $/kg', 'Última actualización'].map(h => (
+                    {['Insumo', 'Stock actual', `Precio ref. ${simb}/kg`, 'Última actualización'].map(h => (
                       <th key={h} style={{ padding: '9px 12px', textAlign: 'left', fontWeight: 600, color: S.muted, fontSize: 11, textTransform: 'uppercase', borderBottom: `1px solid ${S.border}` }}>{h}</th>
                     ))}
                   </tr>
@@ -1483,7 +1541,7 @@ export default function Reportes({ usuario }) {
                       <td style={{ padding: '10px 12px', fontWeight: 600 }}>{s.insumo}</td>
                       <td style={{ padding: '10px 12px', fontFamily: 'monospace' }}>{s.cantidad_kg?.toLocaleString('es-AR')} kg</td>
                       <td style={{ padding: '10px 12px', fontFamily: 'monospace', fontWeight: 600, color: s.precio_referencia ? S.green : S.hint }}>
-                        {s.precio_referencia ? `$${s.precio_referencia.toLocaleString('es-AR')}` : '—'}
+                        {s.precio_referencia ? fm(s.precio_referencia) : '—'}
                       </td>
                       <td style={{ padding: '10px 12px', fontSize: 12, color: S.muted }}>
                         {s.precio_referencia_actualizado_en ? new Date(s.precio_referencia_actualizado_en).toLocaleDateString('es-AR') : '—'}
@@ -1511,15 +1569,15 @@ export default function Reportes({ usuario }) {
               Índice de rentabilidad — {anioActualStr}
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10, marginBottom: '1.25rem' }}>
-              <Stat label={`Ingreso ${anioActualStr}`} val={rentabilidadAnual.ingreso > 0 ? `$${(rentabilidadAnual.ingreso / 1000000).toFixed(1)}M` : '—'} color={S.green} />
-              <Stat label={`Inversión total ${anioActualStr}`} val={rentabilidadAnual.costoTotal > 0 ? `$${(rentabilidadAnual.costoTotal / 1000000).toFixed(1)}M` : '—'} sub="hacienda + alimentación + sanidad + mano de obra + gastos + amortización + créditos" />
-              <Stat label="Resultado" val={rentabilidadAnual.costoTotal > 0 ? `$${(rentabilidadAnual.resultado / 1000000).toFixed(1)}M` : '—'} color={rentabilidadAnual.resultado >= 0 ? S.green : S.red} />
+              <Stat label={`Ingreso ${anioActualStr}`} val={rentabilidadAnual.ingreso > 0 ? fM(rentabilidadAnual.ingreso, 1) : '—'} color={S.green} />
+              <Stat label={`Inversión total ${anioActualStr}`} val={rentabilidadAnual.costoTotal > 0 ? fM(rentabilidadAnual.costoTotal, 1) : '—'} sub="hacienda + alimentación + sanidad + mano de obra + gastos + amortización + créditos" />
+              <Stat label="Resultado" val={rentabilidadAnual.costoTotal > 0 ? fM(rentabilidadAnual.resultado, 1) : '—'} color={rentabilidadAnual.resultado >= 0 ? S.green : S.red} />
               <Stat label="Índice de rentabilidad anual" val={indiceAnual !== null ? `${indiceAnual.toFixed(1)}%` : '—'} sub="resultado / inversión total del año en curso" color={indiceAnual !== null ? (indiceAnual >= 0 ? S.green : S.red) : S.hint} />
             </div>
             <div style={{ fontSize: 11, color: S.hint, marginBottom: '1rem' }}>
               Compara, mes a mes, todo lo que entró (ventas) contra todo lo que salió (compra de hacienda, alimentación, sanidad, mano de obra y gastos generales del feedlot).
               La mano de obra cuenta entero para el personal asignado a Feedlot, y un tercio para el personal "General" (se reparte entre Feedlot, Agricultura y Servicios).
-              La amortización de maquinaria (${(rentabilidadAnual.costoAmortizacion / 1000000).toFixed(1)}M este año) y las cuotas de crédito pagadas (${(rentabilidadAnual.costoCreditos / 1000000).toFixed(1)}M este año, repartidas según el % de uso del activo vinculado a cada crédito) se suman solo al total anual de arriba, no a la tabla mes a mes de abajo.
+              La amortización de maquinaria ({fM(rentabilidadAnual.costoAmortizacion, 1)} este año) y las cuotas de crédito pagadas ({fM(rentabilidadAnual.costoCreditos, 1)} este año, repartidas según el % de uso del activo vinculado a cada crédito) se suman solo al total anual de arriba, no a la tabla mes a mes de abajo.
             </div>
             {rentabilidadMensual.length === 0 ? (
               <div style={{ padding: '1.5rem', textAlign: 'center', color: S.hint, fontSize: 13 }}>Sin datos suficientes todavía.</div>
@@ -1539,14 +1597,14 @@ export default function Reportes({ usuario }) {
                         <td style={{ padding: '9px 12px', fontWeight: 600, fontFamily: 'monospace' }}>
                           {new Date(m.mes + '-01T12:00:00').toLocaleDateString('es-AR', { month: 'long', year: 'numeric' })}
                         </td>
-                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.green }}>{m.ingreso > 0 ? `$${(m.ingreso / 1000000).toFixed(2)}M` : '—'}</td>
-                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>{m.costoHacienda > 0 ? `$${(m.costoHacienda / 1000000).toFixed(2)}M` : '—'}</td>
-                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>{m.costoAlim > 0 ? `$${(m.costoAlim / 1000000).toFixed(2)}M` : '—'}</td>
-                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>{m.costoSanidad > 0 ? `$${(m.costoSanidad / 1000000).toFixed(2)}M` : '—'}</td>
-                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>{m.costoManoObra > 0 ? `$${(m.costoManoObra / 1000000).toFixed(2)}M` : '—'}</td>
-                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>{m.costoGastos > 0 ? `$${(m.costoGastos / 1000000).toFixed(2)}M` : '—'}</td>
-                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600 }}>{m.costoTotal > 0 ? `$${(m.costoTotal / 1000000).toFixed(2)}M` : '—'}</td>
-                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: m.resultado >= 0 ? S.green : S.red }}>{m.costoTotal > 0 || m.ingreso > 0 ? `$${(m.resultado / 1000000).toFixed(2)}M` : '—'}</td>
+                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.green }}>{m.ingreso > 0 ? fM(m.ingreso, 2) : '—'}</td>
+                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>{m.costoHacienda > 0 ? fM(m.costoHacienda, 2) : '—'}</td>
+                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>{m.costoAlim > 0 ? fM(m.costoAlim, 2) : '—'}</td>
+                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>{m.costoSanidad > 0 ? fM(m.costoSanidad, 2) : '—'}</td>
+                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>{m.costoManoObra > 0 ? fM(m.costoManoObra, 2) : '—'}</td>
+                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>{m.costoGastos > 0 ? fM(m.costoGastos, 2) : '—'}</td>
+                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600 }}>{m.costoTotal > 0 ? fM(m.costoTotal, 2) : '—'}</td>
+                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: m.resultado >= 0 ? S.green : S.red }}>{m.costoTotal > 0 || m.ingreso > 0 ? fM(m.resultado, 2) : '—'}</td>
                         <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: m.indice !== null ? (m.indice >= 0 ? S.green : S.red) : S.hint }}>{m.indice !== null ? `${m.indice.toFixed(1)}%` : '—'}</td>
                       </tr>
                     ))}
@@ -1572,20 +1630,20 @@ export default function Reportes({ usuario }) {
               solo días completos, hasta ayer: el valor cambia de a poco, no durante el día.
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10, marginBottom: '1.25rem' }}>
-              <Stat label="Ganancia promedio por animal" val={gananciaPromedioPorAnimal !== null ? `$${Math.round(gananciaPromedioPorAnimal).toLocaleString('es-AR')}` : '—'}
+              <Stat label="Ganancia promedio por animal" val={gananciaPromedioPorAnimal !== null ? fm(gananciaPromedioPorAnimal) : '—'}
                 sub="ingreso − compra − operativo" color={gananciaPromedioPorAnimal >= 0 ? S.green : S.red} />
-              <Stat label="Ingreso / animal vendido" val={ingresoPromedioPorAnimalVendido !== null ? `$${Math.round(ingresoPromedioPorAnimalVendido).toLocaleString('es-AR')}` : '—'}
+              <Stat label="Ingreso / animal vendido" val={ingresoPromedioPorAnimalVendido !== null ? fm(ingresoPromedioPorAnimalVendido) : '—'}
                 sub={`${totalAnimVendidosV} animales · últimos 60 días`} color={S.green} />
-              <Stat label="Costo / animal comprado" val={costoPromedioPorAnimalComprado !== null ? `$${Math.round(costoPromedioPorAnimalComprado).toLocaleString('es-AR')}` : '—'}
+              <Stat label="Costo / animal comprado" val={costoPromedioPorAnimalComprado !== null ? fm(costoPromedioPorAnimalComprado) : '—'}
                 sub={`${totalAnimCompradosV} animales · últimos 60 días`} />
-              <Stat label="Costo operativo / animal" val={costoOperativoCicloCompleto !== null ? `$${Math.round(costoOperativoCicloCompleto).toLocaleString('es-AR')}` : '—'}
-                sub={permanenciaEstable ? `${Math.round(permanenciaEstable)} días promedio en el feedlot × $${costoOperativoDiarioPorAnimal ? Math.round(costoOperativoDiarioPorAnimal).toLocaleString('es-AR') : '—'}/día` : 'falta permanencia promedio'} />
+              <Stat label="Costo operativo / animal" val={costoOperativoCicloCompleto !== null ? fm(costoOperativoCicloCompleto) : '—'}
+                sub={permanenciaEstable ? `${Math.round(permanenciaEstable)} días promedio en el feedlot × ${costoOperativoDiarioPorAnimal ? fm(costoOperativoDiarioPorAnimal) : '—'}/día` : 'falta permanencia promedio'} />
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 8, marginBottom: '1.25rem', padding: '10px 12px', background: S.bg, borderRadius: 8, fontSize: 11 }}>
-              <div><div style={{ color: S.hint, textTransform: 'uppercase', marginBottom: 3 }}>Alimentación (60d)</div><div style={{ fontFamily: 'monospace', fontWeight: 700 }}>${Math.round(costoAlimV).toLocaleString('es-AR')}</div></div>
-              <div><div style={{ color: S.hint, textTransform: 'uppercase', marginBottom: 3 }}>Sanidad (60d)</div><div style={{ fontFamily: 'monospace', fontWeight: 700 }}>${Math.round(costoSanidadV).toLocaleString('es-AR')}</div></div>
-              <div><div style={{ color: S.hint, textTransform: 'uppercase', marginBottom: 3 }}>Mano de obra ({periodoFijos})</div><div style={{ fontFamily: 'monospace', fontWeight: 700 }}>${Math.round(costoManoObraMeses).toLocaleString('es-AR')}</div></div>
-              <div><div style={{ color: S.hint, textTransform: 'uppercase', marginBottom: 3 }}>Gastos ({periodoFijos})</div><div style={{ fontFamily: 'monospace', fontWeight: 700 }}>${Math.round(costoGastosMeses).toLocaleString('es-AR')}</div></div>
+              <div><div style={{ color: S.hint, textTransform: 'uppercase', marginBottom: 3 }}>Alimentación (60d)</div><div style={{ fontFamily: 'monospace', fontWeight: 700 }}>{fm(costoAlimV)}</div></div>
+              <div><div style={{ color: S.hint, textTransform: 'uppercase', marginBottom: 3 }}>Sanidad (60d)</div><div style={{ fontFamily: 'monospace', fontWeight: 700 }}>{fm(costoSanidadV)}</div></div>
+              <div><div style={{ color: S.hint, textTransform: 'uppercase', marginBottom: 3 }}>Mano de obra ({periodoFijos})</div><div style={{ fontFamily: 'monospace', fontWeight: 700 }}>{fm(costoManoObraMeses)}</div></div>
+              <div><div style={{ color: S.hint, textTransform: 'uppercase', marginBottom: 3 }}>Gastos ({periodoFijos})</div><div style={{ fontFamily: 'monospace', fontWeight: 700 }}>{fm(costoGastosMeses)}</div></div>
               <div><div style={{ color: S.hint, textTransform: 'uppercase', marginBottom: 3 }}>Existencia prom. (60d)</div><div style={{ fontFamily: 'monospace', fontWeight: 700 }}>{existenciaPromV !== null ? Math.round(existenciaPromV) : '—'} anim.</div></div>
             </div>
             {gananciaMensual.length > 1 && (() => {
@@ -1602,7 +1660,7 @@ export default function Reportes({ usuario }) {
                         <div style={{ flex: 1, height: 10, background: S.bg, borderRadius: 5, overflow: 'hidden', border: `1px solid ${S.border}` }}>
                           <div style={{ width: `${pct}%`, height: '100%', borderRadius: 4, background: esNeg ? S.red : S.green, transition: 'width .5s ease' }} />
                         </div>
-                        <div style={{ fontSize: 12, fontFamily: 'monospace', fontWeight: 700, color: esNeg ? S.red : S.green, minWidth: 100, textAlign: 'right' }}>${Math.round(m.ganancia).toLocaleString('es-AR')}</div>
+                        <div style={{ fontSize: 12, fontFamily: 'monospace', fontWeight: 700, color: esNeg ? S.red : S.green, minWidth: 100, textAlign: 'right' }}>{fm(m.ganancia)}</div>
                       </div>
                     )
                   })}
@@ -1620,7 +1678,7 @@ export default function Reportes({ usuario }) {
             <div style={{ fontSize: 11, color: S.hint, marginBottom: '1rem' }}>
               Para ver hasta qué peso conviene seguir engordando un animal: mientras el precio de venta de ese rango
               esté por encima del costo de producir el kilo, cada kilo extra todavía deja margen. Costo de producir
-              un kilo: ${costoPorKgProducido !== null ? Math.round(costoPorKgProducido).toLocaleString('es-AR') : '—'}
+              un kilo: {costoPorKgProducido !== null ? fm(costoPorKgProducido) : '—'}
               (costo operativo diario ÷ ganancia diaria de peso actual).
             </div>
             {preciosPorBanda.every(b => b.cabTot === 0) ? (
@@ -1630,7 +1688,7 @@ export default function Reportes({ usuario }) {
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
                   <thead>
                     <tr style={{ background: S.bg }}>
-                      {['Rango de peso', 'Animales', '$/kg venta (real)', 'Costo de producir 1 kg', 'Margen por kg'].map(h => (
+                      {['Rango de peso', 'Animales', `${simb}/kg venta (real)`, 'Costo de producir 1 kg', 'Margen por kg'].map(h => (
                         <th key={h} style={{ padding: '9px 12px', textAlign: h === 'Rango de peso' ? 'left' : 'right', fontWeight: 600, color: S.muted, fontSize: 11, textTransform: 'uppercase', borderBottom: `1px solid ${S.border}`, whiteSpace: 'nowrap' }}>{h}</th>
                       ))}
                     </tr>
@@ -1640,9 +1698,9 @@ export default function Reportes({ usuario }) {
                       <tr key={b.label} style={{ borderBottom: `1px solid ${S.border}` }}>
                         <td style={{ padding: '9px 12px', fontWeight: 600 }}>{b.label}</td>
                         <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace' }}>{b.cabTot}</td>
-                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.green }}>${Math.round(b.precioKg).toLocaleString('es-AR')}</td>
-                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>{costoPorKgProducido !== null ? `$${Math.round(costoPorKgProducido).toLocaleString('es-AR')}` : '—'}</td>
-                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: b.margenKg >= 0 ? S.green : S.red }}>{b.margenKg !== null ? `${b.margenKg >= 0 ? '+' : ''}$${Math.round(b.margenKg).toLocaleString('es-AR')}` : '—'}</td>
+                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.green }}>{fm(b.precioKg)}</td>
+                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>{costoPorKgProducido !== null ? fm(costoPorKgProducido) : '—'}</td>
+                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: b.margenKg >= 0 ? S.green : S.red }}>{b.margenKg !== null ? `${b.margenKg >= 0 ? '+' : ''}${fm(b.margenKg)}` : '—'}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1667,7 +1725,7 @@ export default function Reportes({ usuario }) {
               solo para ver el detalle de cada compra, no como medida de ganancia real (para eso, mirá la tarjeta de arriba).
             </div>
             <div style={{ marginBottom: '1.25rem' }}>
-              <Stat label="Ganancia promedio por animal (FIFO)" val={gananciaPromedioPorAnimalFIFO !== null ? `$${Math.round(gananciaPromedioPorAnimalFIFO).toLocaleString('es-AR')}` : '—'}
+              <Stat label="Ganancia promedio por animal (FIFO)" val={gananciaPromedioPorAnimalFIFO !== null ? fm(gananciaPromedioPorAnimalFIFO) : '—'}
                 sub={`${lotesCompletos.length} lote${lotesCompletos.length !== 1 ? 's' : ''} con ciclo completo — no confiable, ver nota arriba`} color={S.hint} />
             </div>
             {gananciaPorLote.length === 0 ? (
@@ -1677,7 +1735,7 @@ export default function Reportes({ usuario }) {
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
                   <thead>
                     <tr style={{ background: S.bg }}>
-                      {['Ingreso', 'Cab.', 'Días', 'Compra', 'Costo oper.', 'Venta', 'Ganancia neta', '$/animal', 'Estado'].map(h => (
+                      {['Ingreso', 'Cab.', 'Días', 'Compra', 'Costo oper.', 'Venta', 'Ganancia neta', `${simb}/animal`, 'Estado'].map(h => (
                         <th key={h} style={{ padding: '9px 12px', textAlign: h === 'Ingreso' ? 'left' : 'right', fontWeight: 600, color: S.muted, fontSize: 11, textTransform: 'uppercase', borderBottom: `1px solid ${S.border}`, whiteSpace: 'nowrap' }}>{h}</th>
                       ))}
                     </tr>
@@ -1688,11 +1746,11 @@ export default function Reportes({ usuario }) {
                         <td style={{ padding: '9px 12px', fontFamily: 'monospace' }}>{new Date(l.fechaIngreso + 'T12:00:00').toLocaleDateString('es-AR')}</td>
                         <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace' }}>{l.cantidad}</td>
                         <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace' }}>{l.dias}</td>
-                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>${(l.costoCompra / 1000000).toFixed(2)}M</td>
-                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>${(l.costoOperativo / 1000000).toFixed(2)}M</td>
-                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.green }}>{l.ingresoVenta > 0 ? `$${(l.ingresoVenta / 1000000).toFixed(2)}M` : '—'}</td>
-                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: l.gananciaNeta >= 0 ? S.green : S.red }}>{l.cicloCompleto ? `$${(l.gananciaNeta / 1000000).toFixed(2)}M` : '—'}</td>
-                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: l.gananciaPorAnimal >= 0 ? S.green : S.red }}>{l.cicloCompleto && l.gananciaPorAnimal !== null ? `$${Math.round(l.gananciaPorAnimal).toLocaleString('es-AR')}` : '—'}</td>
+                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>{fM(l.costoCompra, 2)}</td>
+                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>{fM(l.costoOperativo, 2)}</td>
+                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.green }}>{l.ingresoVenta > 0 ? fM(l.ingresoVenta, 2) : '—'}</td>
+                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: l.gananciaNeta >= 0 ? S.green : S.red }}>{l.cicloCompleto ? fM(l.gananciaNeta, 2) : '—'}</td>
+                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: l.gananciaPorAnimal >= 0 ? S.green : S.red }}>{l.cicloCompleto && l.gananciaPorAnimal !== null ? fm(l.gananciaPorAnimal) : '—'}</td>
                         <td style={{ padding: '9px 12px', textAlign: 'right', fontSize: 11 }}>{l.cicloCompleto ? '✓ Completo' : `${l.cantidadVendida}/${l.cantidad} vendidos`}</td>
                       </tr>
                     ))}
@@ -1724,10 +1782,10 @@ export default function Reportes({ usuario }) {
               : null
             return (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10, marginBottom: '1.5rem' }}>
-                <Stat label="Ingreso total ventas" val={totalIngreso > 0 ? `$${(totalIngreso / 1000000).toFixed(1)}M` : '—'} sub={`${ventas.length} ventas · ${totalAnimVendidos} animales`} color={S.green} />
-                <Stat label="Costo total compras" val={totalCostoComp > 0 ? `$${(totalCostoComp / 1000000).toFixed(1)}M` : '—'} sub={`${lotes.length} lotes ingresados`} />
-                <Stat label="Margen bruto" val={totalIngreso > 0 && totalCostoComp > 0 ? `$${(margenBruto / 1000000).toFixed(1)}M` : '—'} sub={margenPct ? `${margenPct.toFixed(1)}% sobre costo` : 'sin datos suficientes'} color={margenBruto > 0 ? S.green : S.red} />
-                <Stat label="Spread precio" val={precioPromVenta && precioPromCompra ? `$${Math.round(precioPromVenta - precioPromCompra).toLocaleString('es-AR')}/kg` : '—'} sub={`compra $${Math.round(precioPromCompra || 0).toLocaleString('es-AR')} · venta $${Math.round(precioPromVenta || 0).toLocaleString('es-AR')}`} color={S.accent} />
+                <Stat label="Ingreso total ventas" val={totalIngreso > 0 ? fM(totalIngreso, 1) : '—'} sub={`${ventas.length} ventas · ${totalAnimVendidos} animales`} color={S.green} />
+                <Stat label="Costo total compras" val={totalCostoComp > 0 ? fM(totalCostoComp, 1) : '—'} sub={`${lotes.length} lotes ingresados`} />
+                <Stat label="Margen bruto" val={totalIngreso > 0 && totalCostoComp > 0 ? fM(margenBruto, 1) : '—'} sub={margenPct ? `${margenPct.toFixed(1)}% sobre costo` : 'sin datos suficientes'} color={margenBruto > 0 ? S.green : S.red} />
+                <Stat label="Spread precio" val={precioPromVenta && precioPromCompra ? `${fm(precioPromVenta - precioPromCompra)}/kg` : '—'} sub={`compra ${fm(precioPromCompra || 0)} · venta ${fm(precioPromVenta || 0)}`} color={S.accent} />
               </div>
             )
           })()}
@@ -1762,11 +1820,11 @@ export default function Reportes({ usuario }) {
                       <td style={{ padding: '10px 12px', fontFamily: 'monospace' }}>{v.kg_neto?.toLocaleString('es-AR')} kg</td>
                       <td style={{ padding: '10px 12px', fontFamily: 'monospace' }}>{(() => {
                         if (v.kg_neto && (v.monto_facturado || v.monto_negro)) {
-                          return `$${Math.round(((v.monto_facturado||0) + (v.monto_negro||0) - (v.descuento_monto||0)) / v.kg_neto).toLocaleString('es-AR')}`
+                          return fm(((v.monto_facturado||0) + (v.monto_negro||0) - (v.descuento_monto||0)) / v.kg_neto)
                         }
-                        return v.precio_kg ? `$${v.precio_kg.toLocaleString('es-AR')}` : <span style={{ color: S.amber, fontSize: 11 }}>Pendiente</span>
+                        return v.precio_kg ? fm(v.precio_kg) : <span style={{ color: S.amber, fontSize: 11 }}>Pendiente</span>
                       })()}</td>
-                      <td style={{ padding: '10px 12px', fontFamily: 'monospace', fontWeight: 600, color: v.total ? S.green : S.hint }}>{v.total ? `$${(v.total / 1000000).toFixed(2)}M` : '—'}</td>
+                      <td style={{ padding: '10px 12px', fontFamily: 'monospace', fontWeight: 600, color: v.total ? S.green : S.hint }}>{v.total ? fM(v.total, 2) : '—'}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1781,7 +1839,7 @@ export default function Reportes({ usuario }) {
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
                 <thead>
                   <tr style={{ background: S.bg }}>
-                    {['Fecha', 'Lote', 'Animales', 'Procedencia', 'Kg báscula', 'Precio $/kg', 'Total compra', 'Peso prom.'].map(h => (
+                    {['Fecha', 'Lote', 'Animales', 'Procedencia', 'Kg báscula', `Precio ${simb}/kg`, 'Total compra', 'Peso prom.'].map(h => (
                       <th key={h} style={{ padding: '9px 12px', textAlign: 'left', fontWeight: 600, color: S.muted, fontSize: 11, textTransform: 'uppercase', borderBottom: `1px solid ${S.border}`, whiteSpace: 'nowrap' }}>{h}</th>
                     ))}
                   </tr>
@@ -1799,8 +1857,8 @@ export default function Reportes({ usuario }) {
                         <td style={{ padding: '10px 12px', fontFamily: 'monospace' }}>{l.cantidad}</td>
                         <td style={{ padding: '10px 12px', fontSize: 12 }}>{l.procedencia || '—'}</td>
                         <td style={{ padding: '10px 12px', fontFamily: 'monospace' }}>{l.kg_bascula?.toLocaleString('es-AR')} kg</td>
-                        <td style={{ padding: '10px 12px', fontFamily: 'monospace' }}>{l.precio_compra ? `$${l.precio_compra.toLocaleString('es-AR')}` : <span style={{ color: S.amber, fontSize: 11 }}>Pendiente</span>}</td>
-                        <td style={{ padding: '10px 12px', fontFamily: 'monospace', fontWeight: 600 }}>{total > 0 ? `$${(total / 1000000).toFixed(2)}M` : '—'}</td>
+                        <td style={{ padding: '10px 12px', fontFamily: 'monospace' }}>{l.precio_compra ? fm(l.precio_compra) : <span style={{ color: S.amber, fontSize: 11 }}>Pendiente</span>}</td>
+                        <td style={{ padding: '10px 12px', fontFamily: 'monospace', fontWeight: 600 }}>{total > 0 ? fM(total, 2) : '—'}</td>
                         <td style={{ padding: '10px 12px', fontFamily: 'monospace', color: S.muted }}>{l.peso_prom_ingreso ? `${l.peso_prom_ingreso} kg` : '—'}</td>
                       </tr>
                     )
@@ -2120,7 +2178,7 @@ export default function Reportes({ usuario }) {
 
       {actividadVista === 'agricultura' && (
         <SeccionRentabilidadActividad
-          S={S} titulo="Agricultura" anio={anioActualStr}
+          S={S} fm={fm} fM={fM} titulo="Agricultura" anio={anioActualStr}
           anual={rentabilidadAnualAgro} indiceAnual={indiceAnualAgro} mensual={rentabilidadMensualAgro}
           columnas={[
             { key: 'ingreso', label: 'Ventas de granos (netas)', color: S.green },
@@ -2137,7 +2195,7 @@ export default function Reportes({ usuario }) {
 
       {actividadVista === 'servicios' && (
         <SeccionRentabilidadActividad
-          S={S} titulo="Servicios" anio={anioActualStr}
+          S={S} fm={fm} fM={fM} titulo="Servicios" anio={anioActualStr}
           anual={rentabilidadAnualServ} indiceAnual={indiceAnualServ} mensual={rentabilidadMensualServ}
           columnas={[
             { key: 'ingreso', label: 'Ingreso neto (terceros + internos)', color: S.green },
@@ -2151,7 +2209,7 @@ export default function Reportes({ usuario }) {
       )}
 
       {actividadVista === 'comparativa' && (
-        <SeccionComparativa S={S} anio={anioActualStr} actividades={actividadesComparativa}
+        <SeccionComparativa S={S} fm={fm} fM={fM} anio={anioActualStr} actividades={actividadesComparativa}
           ingresoTotal={ingresoTotalEmpresa} inversionTotal={inversionTotalEmpresa}
           resultadoTotal={resultadoTotalEmpresa} indiceTotal={indiceTotalEmpresa} />
       )}
@@ -2162,16 +2220,16 @@ export default function Reportes({ usuario }) {
 
 // Cuadro de rentabilidad mensual/anual reutilizable, para Agricultura y Servicios
 // (Feedlot tiene el suyo propio más completo, arriba, con más pestañas).
-function SeccionRentabilidadActividad({ S, titulo, anio, anual, indiceAnual, mensual, columnas, subInversion, nota }) {
+function SeccionRentabilidadActividad({ S, fm, fM, titulo, anio, anual, indiceAnual, mensual, columnas, subInversion, nota }) {
   return (
     <div>
       <SectionHeader title={`Rentabilidad — ${titulo}`} sub={`Índice de rentabilidad ${anio}`} />
       <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 10, padding: '1.25rem' }}>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10, marginBottom: '1.25rem' }}>
-          <Stat label={`Ingreso ${anio}`} val={anual.ingreso > 0 ? `$${(anual.ingreso / 1000000).toFixed(1)}M` : '—'}
-            sub={anual.ingresoInterno > 0 ? `de eso, $${(anual.ingresoInterno / 1000000).toFixed(1)}M es trabajo interno (sin caja)` : undefined} color={S.green} />
-          <Stat label={`Inversión total ${anio}`} val={anual.costoTotal > 0 ? `$${(anual.costoTotal / 1000000).toFixed(1)}M` : '—'} sub={subInversion} />
-          <Stat label="Resultado" val={anual.costoTotal > 0 || anual.ingreso > 0 ? `$${(anual.resultado / 1000000).toFixed(1)}M` : '—'} color={anual.resultado >= 0 ? S.green : S.red} />
+          <Stat label={`Ingreso ${anio}`} val={anual.ingreso > 0 ? fM(anual.ingreso, 1) : '—'}
+            sub={anual.ingresoInterno > 0 ? `de eso, ${fM(anual.ingresoInterno, 1)} es trabajo interno (sin caja)` : undefined} color={S.green} />
+          <Stat label={`Inversión total ${anio}`} val={anual.costoTotal > 0 ? fM(anual.costoTotal, 1) : '—'} sub={subInversion} />
+          <Stat label="Resultado" val={anual.costoTotal > 0 || anual.ingreso > 0 ? fM(anual.resultado, 1) : '—'} color={anual.resultado >= 0 ? S.green : S.red} />
           <Stat label="Índice de rentabilidad anual" val={indiceAnual !== null ? `${indiceAnual.toFixed(1)}%` : '—'} sub="resultado / inversión total del año en curso" color={indiceAnual !== null ? (indiceAnual >= 0 ? S.green : S.red) : S.hint} />
         </div>
         <div style={{ fontSize: 11, color: S.hint, marginBottom: '1rem' }}>{nota}</div>
@@ -2198,10 +2256,10 @@ function SeccionRentabilidadActividad({ S, titulo, anio, anual, indiceAnual, men
                       {new Date(m.mes + '-01T12:00:00').toLocaleDateString('es-AR', { month: 'long', year: 'numeric' })}
                     </td>
                     {columnas.map(c => (
-                      <td key={c.key} style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: c.color }}>{m[c.key] > 0 ? `$${(m[c.key] / 1000000).toFixed(2)}M` : '—'}</td>
+                      <td key={c.key} style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: c.color }}>{m[c.key] > 0 ? fM(m[c.key], 2) : '—'}</td>
                     ))}
-                    <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600 }}>{m.costoTotal > 0 ? `$${(m.costoTotal / 1000000).toFixed(2)}M` : '—'}</td>
-                    <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: m.resultado >= 0 ? S.green : S.red }}>{m.costoTotal > 0 || m.ingreso > 0 ? `$${(m.resultado / 1000000).toFixed(2)}M` : '—'}</td>
+                    <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600 }}>{m.costoTotal > 0 ? fM(m.costoTotal, 2) : '—'}</td>
+                    <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: m.resultado >= 0 ? S.green : S.red }}>{m.costoTotal > 0 || m.ingreso > 0 ? fM(m.resultado, 2) : '—'}</td>
                     <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: m.indice !== null ? (m.indice >= 0 ? S.green : S.red) : S.hint }}>{m.indice !== null ? `${m.indice.toFixed(1)}%` : '—'}</td>
                   </tr>
                 ))}
@@ -2216,8 +2274,8 @@ function SeccionRentabilidadActividad({ S, titulo, anio, anual, indiceAnual, men
 
 // Sección "Comparativa" — participación de cada actividad en el total de la
 // empresa, índice de rentabilidad comparado, y evolución mensual del resultado.
-function SeccionComparativa({ S, anio, actividades, ingresoTotal, inversionTotal, resultadoTotal, indiceTotal }) {
-  const fmtM = (n) => n ? `$${(n / 1000000).toFixed(1)}M` : '—'
+function SeccionComparativa({ S, fm, fM, anio, actividades, ingresoTotal, inversionTotal, resultadoTotal, indiceTotal }) {
+  const fmtM = (n) => n ? fM(n, 1) : '—'
   const pct = (parte, total) => total > 0 ? (parte / total * 100) : 0
 
   // Gráfico de torta con CSS conic-gradient
@@ -2252,6 +2310,21 @@ function SeccionComparativa({ S, anio, actividades, ingresoTotal, inversionTotal
   const todosLosMeses = [...new Set(actividades.flatMap(a => a.mensual.map(m => m.mes)))].sort()
   const ultimos12 = todosLosMeses.slice(-12)
   const maxAbs = Math.max(1, ...ultimos12.flatMap(mes => actividades.map(a => Math.abs((a.mensual.find(m => m.mes === mes)?.resultado) || 0))))
+
+  // Ganancia neta por actividad, mes a mes, del año elegido
+  const aniosConDatos = [...new Set(todosLosMeses.map(m => m.slice(0, 4)))].sort().reverse()
+  const [anioTabla, setAnioTabla] = useState(aniosConDatos.includes(anio) ? anio : (aniosConDatos[0] || anio))
+  const mesesTabla = todosLosMeses.filter(m => m.startsWith(anioTabla))
+  const resMes = (a, mes) => {
+    const d = a.mensual.find(m => m.mes === mes)
+    return d && (d.costoTotal > 0 || d.ingreso > 0) ? d.resultado : null
+  }
+  const totalAct = a => mesesTabla.reduce((s, mes) => s + (resMes(a, mes) || 0), 0)
+  const totalMes = mes => actividades.reduce((s, a) => s + (resMes(a, mes) || 0), 0)
+  const totalAnioTabla = mesesTabla.reduce((s, mes) => s + totalMes(mes), 0)
+  const celdaRes = (v, fuerte) => (
+    <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: fuerte ? 700 : 600, color: v == null ? S.hint : v >= 0 ? S.green : S.red }}>{v == null ? '—' : fM(v, 2)}</td>
+  )
 
   return (
     <div>
@@ -2299,6 +2372,59 @@ function SeccionComparativa({ S, anio, actividades, ingresoTotal, inversionTotal
               </tr>
             </tbody>
           </table>
+        </div>
+      </div>
+
+      {/* Ganancia neta por actividad, mes a mes */}
+      <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 10, padding: '1.25rem', marginBottom: '1.5rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: '1rem' }}>
+          <div style={{ fontSize: 11, fontWeight: 600, color: S.muted, textTransform: 'uppercase', letterSpacing: '.07em' }}>Ganancia neta por actividad, mes a mes</div>
+          {aniosConDatos.length > 1 && (
+            <div style={{ display: 'flex', border: `1px solid ${S.border}`, borderRadius: 6, overflow: 'hidden' }}>
+              {aniosConDatos.map(y => (
+                <button key={y} onClick={() => setAnioTabla(y)} style={{ padding: '5px 12px', fontSize: 12, fontWeight: 600, border: 'none', cursor: 'pointer', background: anioTabla === y ? S.accent : S.surface, color: anioTabla === y ? '#fff' : S.muted }}>{y}</button>
+              ))}
+            </div>
+          )}
+        </div>
+        {mesesTabla.length === 0 ? (
+          <div style={{ padding: '1.5rem', textAlign: 'center', color: S.hint, fontSize: 13 }}>Todavía no hay meses con datos.</div>
+        ) : (
+          <div style={{ border: `1px solid ${S.border}`, borderRadius: 8, overflow: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+              <thead>
+                <tr style={{ background: S.bg }}>
+                  <th style={{ padding: '9px 12px', textAlign: 'left', fontWeight: 600, color: S.muted, fontSize: 11, textTransform: 'uppercase', borderBottom: `1px solid ${S.border}` }}>Mes</th>
+                  {actividades.map(a => (
+                    <th key={a.key} style={{ padding: '9px 12px', textAlign: 'right', fontWeight: 600, color: S.muted, fontSize: 11, textTransform: 'uppercase', borderBottom: `1px solid ${S.border}`, whiteSpace: 'nowrap' }}>{a.icon} {a.label}</th>
+                  ))}
+                  <th style={{ padding: '9px 12px', textAlign: 'right', fontWeight: 600, color: S.muted, fontSize: 11, textTransform: 'uppercase', borderBottom: `1px solid ${S.border}`, whiteSpace: 'nowrap' }}>Total empresa</th>
+                </tr>
+              </thead>
+              <tbody>
+                {mesesTabla.map(mes => {
+                  const hayAlgo = actividades.some(a => resMes(a, mes) != null)
+                  return (
+                    <tr key={mes} style={{ borderBottom: `1px solid ${S.border}` }}>
+                      <td style={{ padding: '9px 12px', fontWeight: 600, fontFamily: 'monospace', textTransform: 'capitalize' }}>
+                        {new Date(mes + '-01T12:00:00').toLocaleDateString('es-AR', { month: 'long' })}
+                      </td>
+                      {actividades.map(a => <Fragment key={a.key}>{celdaRes(resMes(a, mes))}</Fragment>)}
+                      {celdaRes(hayAlgo ? totalMes(mes) : null, true)}
+                    </tr>
+                  )
+                })}
+                <tr style={{ background: S.bg }}>
+                  <td style={{ padding: '10px 12px', fontWeight: 700 }}>Total {anioTabla}</td>
+                  {actividades.map(a => <Fragment key={a.key}>{celdaRes(totalAct(a), true)}</Fragment>)}
+                  {celdaRes(totalAnioTabla, true)}
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        )}
+        <div style={{ fontSize: 11, color: S.hint, marginTop: 8 }}>
+          Ganancia neta del mes = ingreso − inversión del mes de cada actividad (mismo cálculo que la tabla mensual de cada una). La amortización de maquinaria no está repartida por mes: por eso el total de acá puede dar más que el resultado anual de arriba. En Agricultura, mes a mes se cobra en la cosecha lo que se gastó antes: mirala por campaña.
         </div>
       </div>
 
