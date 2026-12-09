@@ -2311,16 +2311,33 @@ function SeccionComparativa({ S, fm, fM, anio, actividades, ingresoTotal, invers
   const ultimos12 = todosLosMeses.slice(-12)
   const maxAbs = Math.max(1, ...ultimos12.flatMap(mes => actividades.map(a => Math.abs((a.mensual.find(m => m.mes === mes)?.resultado) || 0))))
 
-  // Ganancia neta por actividad, mes a mes, del año elegido
-  const aniosConDatos = [...new Set(todosLosMeses.map(m => m.slice(0, 4)))].sort().reverse()
-  const [anioTabla, setAnioTabla] = useState(aniosConDatos.includes(anio) ? anio : (aniosConDatos[0] || anio))
-  // Todos los meses entre el primero y el último con datos del año, sin
-  // saltear los vacíos (si no, un mes suelto como enero queda "descolgado")
-  const mesesConDatosAnio = todosLosMeses.filter(m => m.startsWith(anioTabla))
+  // Ganancia neta por actividad, mes a mes, desde el mes elegido. Por
+  // defecto desde agosto 2026: antes no estaban cargadas todas las
+  // actividades completas y los números no son comparables.
+  const nombreMes = mes => `${new Date(mes + '-01T12:00:00').toLocaleDateString('es-AR', { month: 'long' })} ${mes.slice(0, 4)}`
+  const [desdeTabla, setDesdeTabla] = useState(() => { try { return localStorage.getItem('reportes-ganancia-desde') || '2026-08' } catch { return '2026-08' } })
+  function cambiarDesde(v) {
+    setDesdeTabla(v)
+    try { localStorage.setItem('reportes-ganancia-desde', v) } catch { /* sin storage */ }
+  }
+  // Todos los meses desde ahí hasta el último con datos, sin saltear los vacíos
+  const ultimoMes = todosLosMeses[todosLosMeses.length - 1]
   const mesesTabla = []
-  if (mesesConDatosAnio.length) {
-    const desde = parseInt(mesesConDatosAnio[0].slice(5, 7)), hasta = parseInt(mesesConDatosAnio[mesesConDatosAnio.length - 1].slice(5, 7))
-    for (let mm = desde; mm <= hasta; mm++) mesesTabla.push(`${anioTabla}-${String(mm).padStart(2, '0')}`)
+  if (ultimoMes && desdeTabla <= ultimoMes) {
+    let [y, mm] = desdeTabla.split('-').map(Number)
+    while (`${y}-${String(mm).padStart(2, '0')}` <= ultimoMes) {
+      mesesTabla.push(`${y}-${String(mm).padStart(2, '0')}`)
+      mm++; if (mm > 12) { mm = 1; y++ }
+    }
+  }
+  // Opciones del selector: todos los meses desde el primero con datos
+  const opcionesDesde = []
+  if (todosLosMeses.length) {
+    let [y, mm] = todosLosMeses[0].split('-').map(Number)
+    while (`${y}-${String(mm).padStart(2, '0')}` <= ultimoMes) {
+      opcionesDesde.push(`${y}-${String(mm).padStart(2, '0')}`)
+      mm++; if (mm > 12) { mm = 1; y++ }
+    }
   }
   const resMes = (a, mes) => {
     const d = a.mensual.find(m => m.mes === mes)
@@ -2386,16 +2403,17 @@ function SeccionComparativa({ S, fm, fM, anio, actividades, ingresoTotal, invers
       <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 10, padding: '1.25rem', marginBottom: '1.5rem' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: '1rem' }}>
           <div style={{ fontSize: 11, fontWeight: 600, color: S.muted, textTransform: 'uppercase', letterSpacing: '.07em' }}>Ganancia neta por actividad, mes a mes</div>
-          {aniosConDatos.length > 1 && (
-            <div style={{ display: 'flex', border: `1px solid ${S.border}`, borderRadius: 6, overflow: 'hidden' }}>
-              {aniosConDatos.map(y => (
-                <button key={y} onClick={() => setAnioTabla(y)} style={{ padding: '5px 12px', fontSize: 12, fontWeight: 600, border: 'none', cursor: 'pointer', background: anioTabla === y ? S.accent : S.surface, color: anioTabla === y ? '#fff' : S.muted }}>{y}</button>
-              ))}
-            </div>
-          )}
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: S.muted }}>
+            Desde
+            <select value={desdeTabla} onChange={e => cambiarDesde(e.target.value)}
+              style={{ padding: '4px 8px', fontSize: 12, border: `1px solid ${S.border}`, borderRadius: 5, background: S.surface, textTransform: 'capitalize' }}>
+              {!opcionesDesde.includes(desdeTabla) && <option value={desdeTabla}>{nombreMes(desdeTabla)}</option>}
+              {opcionesDesde.map(m => <option key={m} value={m}>{nombreMes(m)}</option>)}
+            </select>
+          </label>
         </div>
         {mesesTabla.length === 0 ? (
-          <div style={{ padding: '1.5rem', textAlign: 'center', color: S.hint, fontSize: 13 }}>Todavía no hay meses con datos.</div>
+          <div style={{ padding: '1.5rem', textAlign: 'center', color: S.hint, fontSize: 13 }}>No hay meses con datos desde {nombreMes(desdeTabla)}.</div>
         ) : (
           <div style={{ border: `1px solid ${S.border}`, borderRadius: 8, overflow: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
@@ -2414,7 +2432,7 @@ function SeccionComparativa({ S, fm, fM, anio, actividades, ingresoTotal, invers
                   return (
                     <tr key={mes} style={{ borderBottom: `1px solid ${S.border}` }}>
                       <td style={{ padding: '9px 12px', fontWeight: 600, fontFamily: 'monospace', textTransform: 'capitalize' }}>
-                        {new Date(mes + '-01T12:00:00').toLocaleDateString('es-AR', { month: 'long' })} {mes.slice(0, 4)}
+                        {nombreMes(mes)}
                       </td>
                       {actividades.map(a => <Fragment key={a.key}>{celdaRes(resMes(a, mes))}</Fragment>)}
                       {celdaRes(hayAlgo ? totalMes(mes) : null, true)}
@@ -2422,7 +2440,7 @@ function SeccionComparativa({ S, fm, fM, anio, actividades, ingresoTotal, invers
                   )
                 })}
                 <tr style={{ background: S.bg }}>
-                  <td style={{ padding: '10px 12px', fontWeight: 700 }}>Total {anioTabla}</td>
+                  <td style={{ padding: '10px 12px', fontWeight: 700 }}>Total desde {nombreMes(desdeTabla)}</td>
                   {actividades.map(a => <Fragment key={a.key}>{celdaRes(totalAct(a), true)}</Fragment>)}
                   {celdaRes(totalAnioTabla, true)}
                 </tr>
