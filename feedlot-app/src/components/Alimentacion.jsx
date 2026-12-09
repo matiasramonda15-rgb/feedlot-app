@@ -205,6 +205,10 @@ export default function Alimentacion({ usuario, mobile, nav }) {
   const [kgsRolloExtraM, setKgsRolloExtraM] = useState({})
   const [guardandoRolloM, setGuardandoRolloM] = useState(false)
   const [guardandoM, setGuardandoM] = useState(false)
+  // Día de lluvia: se prepara la misma comida pero SIN el agua de la fórmula
+  // (comida mojada + lluvia = muy húmeda y los animales no la comen). Lo
+  // activan los chicos a mano, solo para el día.
+  const [sinAguaM, setSinAguaM] = useState(false)
 
   useEffect(() => {
     if (!mobile) return
@@ -530,6 +534,11 @@ export default function Alimentacion({ usuario, mobile, nav }) {
       return 'recria'
     }
     const FRML = formulas?.[dieta] || { acostumbramiento: [], recria: [], terminacion: [] }
+    // Agua: es un ingrediente más de la fórmula (en kg cada 100 kg). Sin agua,
+    // cada corral recibe el mismo alimento, o sea sus kg × (1 − % de agua).
+    const esAgua = ing => (ing?.n || '').trim().toLowerCase() === 'agua'
+    const pctAgua = etapa => (FRML[etapa] || []).filter(esAgua).reduce((t, i) => t + (parseFloat(i.kg) || 0), 0)
+    const kgSinAgua = (kg, etapa) => sinAguaM ? Math.round(kg * (1 - pctAgua(etapa) / 100)) : kg
 
     // Kg de ayer por corral, para prellenar el formulario
     const fechasHist = [...new Set(historial.map(h => h.fecha || (h.creado_en || '').split('T')[0]))].filter(Boolean).sort().reverse()
@@ -546,6 +555,7 @@ export default function Alimentacion({ usuario, mobile, nav }) {
     }
 
     const totalM = Object.values(kgsM).reduce((a, b) => a + b, 0)
+    const totalDescargaM = corralesAlim.reduce((t, c) => t + kgSinAgua(kgsM[c.id] || 0, getEtapaM(c)), 0)
     const capAcost = caps[0] || 2000
     const capRecria = caps[1] || 2500
     const capTerm = caps[2] || 4200
@@ -608,9 +618,11 @@ export default function Alimentacion({ usuario, mobile, nav }) {
       setGuardandoM(true)
       const formulasPorEtapa = { acostumbramiento: FRML.acostumbramiento || [], recria: FRML.recria || [], terminacion: FRML.terminacion || [] }
       const corralesConEtapaYKg = corralesAlim.map(c => ({ corralId: c.id, etapa: getEtapaM(c), kg: kgsM[c.id] || 0, animales: c.animales || 0 }))
-      await confirmarRacionesDia(supabase, { fecha: hoy, corralesConEtapaYKg, dieta, formulasPorEtapa, reemplazarExistente: true, corrales })
+      await confirmarRacionesDia(supabase, { fecha: hoy, corralesConEtapaYKg, dieta, formulasPorEtapa, reemplazarExistente: true, corrales, sinAgua: sinAguaM })
       await cargarDatos()
-      alert(`Raciones confirmadas. ${totalM.toLocaleString('es-AR')} kg totales.`)
+      alert(sinAguaM
+        ? `Raciones confirmadas SIN AGUA (día de lluvia). ${totalDescargaM.toLocaleString('es-AR')} kg descargados.`
+        : `Raciones confirmadas. ${totalM.toLocaleString('es-AR')} kg totales.`)
       nav && nav('home')
       setGuardandoM(false)
     }
@@ -643,6 +655,14 @@ export default function Alimentacion({ usuario, mobile, nav }) {
             </button>
           ))}
         </div>
+        <div style={{ padding: '8px 12px', background: CM.surface, borderBottom: `1px solid ${CM.border}` }}>
+          <button onClick={() => setSinAguaM(!sinAguaM)}
+            style={{ width: '100%', padding: '9px', fontSize: 13, fontWeight: 700, borderRadius: 8, cursor: 'pointer', fontFamily: CM.sans,
+              background: sinAguaM ? CM.blue : CM.surface2, color: sinAguaM ? '#0A1A2A' : CM.muted,
+              border: `1px solid ${sinAguaM ? CM.blue : CM.border}` }}>
+            {sinAguaM ? '🌧 Día de lluvia: SIN AGUA (tocá para volver a normal)' : '🌧 Día de lluvia: preparar sin agua'}
+          </button>
+        </div>
         <div style={{ display: 'flex', background: CM.surface, borderBottom: `1px solid ${CM.border}`, flexShrink: 0 }}>
           {[['piletas','Piletas y mixer'],['stock','Stock'], ...(usuario?.email === 'matias_eu@hotmail.com' ? [['historial','Historial']] : [])].map(([t, l]) => (
             <button key={t} onClick={() => setTabM(t)}
@@ -672,6 +692,9 @@ export default function Alimentacion({ usuario, mobile, nav }) {
                       <div style={{ textAlign: 'right' }}>
                         <div style={{ fontSize: 18, fontWeight: 700, fontFamily: CM.mono }}>{kgHoy.toLocaleString('es-AR')}</div>
                         <div style={{ fontSize: 11, color: CM.muted }}>kg hoy</div>
+                        {sinAguaM && kgHoy > 0 && pctAgua(getEtapaM(c)) > 0 && (
+                          <div style={{ fontSize: 12, fontWeight: 700, color: CM.blue, marginTop: 2 }}>🌧 Descargar {kgSinAgua(kgHoy, getEtapaM(c)).toLocaleString('es-AR')}</div>
+                        )}
                       </div>
                     </div>
                     <div style={{ display: 'flex', gap: 5, marginBottom: '.5rem' }}>
@@ -691,18 +714,24 @@ export default function Alimentacion({ usuario, mobile, nav }) {
               <div style={{ background: CM.surface, border: `1px solid ${CM.border}`, borderRadius: 12, padding: '1rem', marginBottom: '.65rem' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '.5rem' }}>
                   <div style={{ fontSize: 13, fontWeight: 600 }}>Total mixer hoy</div>
-                  <div style={{ fontSize: 22, fontWeight: 700, fontFamily: CM.mono, color: CM.green }}>{totalM.toLocaleString('es-AR')} kg</div>
+                  <div style={{ fontSize: 22, fontWeight: 700, fontFamily: CM.mono, color: CM.green }}>{totalDescargaM.toLocaleString('es-AR')} kg</div>
                 </div>
+                {sinAguaM && (
+                  <div style={{ fontSize: 12, color: CM.blue, marginBottom: '.5rem' }}>🌧 Sin agua — en día normal serían {totalM.toLocaleString('es-AR')} kg</div>
+                )}
                 <button onClick={() => setMostrarMixerM(!mostrarMixerM)}
                   style={{ width: '100%', background: CM.green, border: 'none', borderRadius: 8, padding: 12, fontSize: 14, fontWeight: 600, color: '#0A1A0A', cursor: 'pointer', fontFamily: CM.sans }}>
                   {mostrarMixerM ? 'Ocultar ingredientes' : 'Ver ingredientes del mixer'}
                 </button>
               </div>
               {mostrarMixerM && MIXERS_M.map((mx, mi) => {
-                const corralesConKg = mx.corrales.map(c => ({ numero: c.numero, kg: kgsM[c.id] || 0 })).filter(c => c.kg > 0)
+                // kg = kilos normales (con agua), con los que se arman las cargas;
+                // kgDesc = lo que de verdad se descarga en el corral (sin agua si llueve).
+                const corralesConKg = mx.corrales.map(c => ({ numero: c.numero, kg: kgsM[c.id] || 0, kgDesc: kgSinAgua(kgsM[c.id] || 0, mx.etapa) })).filter(c => c.kg > 0)
                 const totalMx = corralesConKg.reduce((a, c) => a + c.kg, 0)
                 if (totalMx === 0) return null
-                const f = FRML[mx.etapa] || []
+                const totalMxDesc = corralesConKg.reduce((a, c) => a + c.kgDesc, 0)
+                const f = (FRML[mx.etapa] || []).filter(ing => !(sinAguaM && esAgua(ing)))
                 const factor = totalMx / 100
                 const superaCap = totalMx > mx.cap
                 const cargas = superaCap ? repartirCorralesEnCargas(corralesConKg, mx.cap) : [corralesConKg]
@@ -710,7 +739,7 @@ export default function Alimentacion({ usuario, mobile, nav }) {
                   <div key={mi} style={{ background: CM.surface, border: `1px solid ${superaCap ? CM.amber : CM.border}`, borderRadius: 12, marginBottom: '.65rem', overflow: 'hidden' }}>
                     <div style={{ padding: '.75rem 1rem', borderBottom: `1px solid ${CM.border}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <div style={{ fontSize: 12, fontWeight: 600, color: CM.green }}>{mx.nombre}</div>
-                      <div style={{ fontSize: 14, fontWeight: 700, fontFamily: CM.mono, color: superaCap ? CM.amber : CM.green }}>{totalMx.toLocaleString('es-AR')} kg</div>
+                      <div style={{ fontSize: 14, fontWeight: 700, fontFamily: CM.mono, color: superaCap ? CM.amber : CM.green }}>{totalMxDesc.toLocaleString('es-AR')} kg</div>
                     </div>
                     {superaCap && (
                       <div style={{ background: '#3D2A00', padding: '.75rem 1rem', borderBottom: `1px solid ${CM.border}` }}>
@@ -719,13 +748,17 @@ export default function Alimentacion({ usuario, mobile, nav }) {
                     )}
                     {cargas.map((carga, ci) => {
                       const kgCarga = carga.reduce((a, c) => a + c.kg, 0)
+                      const kgCargaDesc = carga.reduce((a, c) => a + c.kgDesc, 0)
                       const factorCarga = kgCarga / 100
                       let acum = 0
                       return (
                         <div key={ci}>
                           <div style={{ padding: '10px 1rem', background: CM.surface2, borderBottom: `1px solid ${CM.border}`, borderTop: (superaCap && ci > 0) ? `2px solid ${CM.amber}` : 'none' }}>
                             {superaCap && (
-                              <div style={{ fontSize: 13, fontWeight: 700, color: CM.amber }}>Carga {ci + 1} de {cargas.length} — {kgCarga.toLocaleString('es-AR')} kg</div>
+                              <div style={{ fontSize: 13, fontWeight: 700, color: CM.amber }}>Carga {ci + 1} de {cargas.length} — {kgCargaDesc.toLocaleString('es-AR')} kg</div>
+                            )}
+                            {sinAguaM && pctAgua(mx.etapa) > 0 && (
+                              <div style={{ fontSize: 12, fontWeight: 700, color: CM.blue }}>🌧 SIN AGUA — no cargar agua en el mixer</div>
                             )}
                           </div>
                           {f.map((ing, ii) => {
@@ -749,14 +782,14 @@ export default function Alimentacion({ usuario, mobile, nav }) {
                             </div>
                             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                               {(() => {
-                                let restante = kgCarga
+                                let restante = kgCargaDesc
                                 return carga.map(c => {
-                                  restante -= c.kg
+                                  restante -= c.kgDesc
                                   return (
                                     <div key={c.numero} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 15, fontWeight: 600, color: CM.blue, background: 'rgba(126,184,247,0.08)', border: `1px solid rgba(126,184,247,0.25)`, borderRadius: 6, padding: '5px 10px' }}>
                                       <span>C-{c.numero}</span>
                                       <div style={{ textAlign: 'right' }}>
-                                        <span style={{ fontFamily: CM.mono, fontWeight: 700 }}>{c.kg.toLocaleString('es-AR')} kg</span>
+                                        <span style={{ fontFamily: CM.mono, fontWeight: 700 }}>{c.kgDesc.toLocaleString('es-AR')} kg</span>
                                         <div style={{ fontSize: 12, fontFamily: CM.mono, fontWeight: 700, color: restante > 0 ? CM.amber : CM.muted }}>↓ queda {Math.max(0, restante).toLocaleString('es-AR')} kg</div>
                                       </div>
                                     </div>
@@ -1393,6 +1426,7 @@ export default function Alimentacion({ usuario, mobile, nav }) {
                               <span style={{ padding: '2px 7px', borderRadius: 4, fontSize: 11, fontWeight: 600, background: h.tipo_dieta === 'humedo' ? '#FFF3DC' : '#E8F4FF', color: h.tipo_dieta === 'humedo' ? '#B07000' : '#1A5A8A' }}>
                                 {h.tipo_dieta === 'humedo' ? 'Maíz húmedo' : 'Maíz seco'}
                               </span>
+                              {h.sin_agua && <span title="Día de lluvia: sin agua" style={{ marginLeft: 4, padding: '2px 7px', borderRadius: 4, fontSize: 11, fontWeight: 600, background: '#E8F4FF', color: '#1A5A8A' }}>🌧 sin agua</span>}
                             </td>
                             <td style={{ padding: '8px 12px', fontFamily: 'monospace', fontWeight: 700 }}>
                               {h.rollo_y_mixer ? (
@@ -1514,6 +1548,7 @@ export default function Alimentacion({ usuario, mobile, nav }) {
                                       <span style={{ padding: '2px 7px', borderRadius: 4, fontSize: 11, fontWeight: 600, background: h.tipo_dieta === 'humedo' ? '#FFF3DC' : '#E8F4FF', color: h.tipo_dieta === 'humedo' ? '#B07000' : '#1A5A8A' }}>
                                         {h.tipo_dieta === 'humedo' ? 'Maíz húmedo' : 'Maíz seco'}
                                       </span>
+                                      {h.sin_agua && <span title="Día de lluvia: sin agua" style={{ marginLeft: 4, padding: '2px 7px', borderRadius: 4, fontSize: 11, fontWeight: 600, background: '#E8F4FF', color: '#1A5A8A' }}>🌧 sin agua</span>}
                                     </td>
                                     <td style={{ padding: '8px 12px', fontFamily: 'monospace', fontWeight: 700 }}>
                                       {h.rollo_y_mixer ? (

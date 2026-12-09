@@ -39,7 +39,10 @@ export async function aplicarFormulaAlStock(supabase, { stockItems, formula, tot
 // formulasPorEtapa: { acostumbramiento: [...], recria: [...], terminacion: [...] }
 // Si reemplazarExistente=true, primero revierte (repone stock) lo que ya estaba
 // cargado ese día antes de volver a cargar — para cuando se corrige una carga.
-export async function confirmarRacionesDia(supabase, { fecha, corralesConEtapaYKg, dieta, formulasPorEtapa, reemplazarExistente, corrales }) {
+// sinAgua: día de lluvia, se dio la misma comida sin el agua. kg_total se guarda
+// igual (equivalente con agua) para que stock, costos y consumo no cambien;
+// solo queda la marca sin_agua.
+export async function confirmarRacionesDia(supabase, { fecha, corralesConEtapaYKg, dieta, formulasPorEtapa, reemplazarExistente, corrales, sinAgua = false }) {
   if (reemplazarExistente) {
     const { data: racionesHoy } = await supabase.from('raciones_app').select('corral_id, kg_total, mezclador').eq('fecha', fecha)
     const { data: stockItems } = await supabase.from('stock_insumos').select('*')
@@ -70,6 +73,7 @@ export async function confirmarRacionesDia(supabase, { fecha, corralesConEtapaYK
       corral_id: c.corralId, fecha, kg_total: c.kg,
       mezclador: c.etapa === 'acostumbramiento' ? 'Acostumbramiento' : c.etapa === 'recria' ? 'Recria' : 'Terminacion',
       tipo_dieta: dieta,
+      sin_agua: !!sinAgua,
       cantidad_animales: c.animales ?? corralActual?.animales ?? null,
       corral_rol_registrado: corralActual?.rol ?? null,
       corral_sub_registrado: corralActual?.sub ?? null,
