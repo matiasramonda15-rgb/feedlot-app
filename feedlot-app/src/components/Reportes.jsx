@@ -2314,7 +2314,14 @@ function SeccionComparativa({ S, fm, fM, anio, actividades, ingresoTotal, invers
   // Ganancia neta por actividad, mes a mes, del año elegido
   const aniosConDatos = [...new Set(todosLosMeses.map(m => m.slice(0, 4)))].sort().reverse()
   const [anioTabla, setAnioTabla] = useState(aniosConDatos.includes(anio) ? anio : (aniosConDatos[0] || anio))
-  const mesesTabla = todosLosMeses.filter(m => m.startsWith(anioTabla))
+  // Todos los meses entre el primero y el último con datos del año, sin
+  // saltear los vacíos (si no, un mes suelto como enero queda "descolgado")
+  const mesesConDatosAnio = todosLosMeses.filter(m => m.startsWith(anioTabla))
+  const mesesTabla = []
+  if (mesesConDatosAnio.length) {
+    const desde = parseInt(mesesConDatosAnio[0].slice(5, 7)), hasta = parseInt(mesesConDatosAnio[mesesConDatosAnio.length - 1].slice(5, 7))
+    for (let mm = desde; mm <= hasta; mm++) mesesTabla.push(`${anioTabla}-${String(mm).padStart(2, '0')}`)
+  }
   const resMes = (a, mes) => {
     const d = a.mensual.find(m => m.mes === mes)
     return d && (d.costoTotal > 0 || d.ingreso > 0) ? d.resultado : null
@@ -2407,7 +2414,7 @@ function SeccionComparativa({ S, fm, fM, anio, actividades, ingresoTotal, invers
                   return (
                     <tr key={mes} style={{ borderBottom: `1px solid ${S.border}` }}>
                       <td style={{ padding: '9px 12px', fontWeight: 600, fontFamily: 'monospace', textTransform: 'capitalize' }}>
-                        {new Date(mes + '-01T12:00:00').toLocaleDateString('es-AR', { month: 'long' })}
+                        {new Date(mes + '-01T12:00:00').toLocaleDateString('es-AR', { month: 'long' })} {mes.slice(0, 4)}
                       </td>
                       {actividades.map(a => <Fragment key={a.key}>{celdaRes(resMes(a, mes))}</Fragment>)}
                       {celdaRes(hayAlgo ? totalMes(mes) : null, true)}
