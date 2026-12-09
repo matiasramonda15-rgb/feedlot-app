@@ -72,6 +72,9 @@ export default function Reportes({ usuario }) {
   const [dolarHoy, setDolarHoy] = useState(null)
   const [ordenesAgro, setOrdenesAgro] = useState([])
   const [arriendosAgro, setArriendosAgro] = useState([])
+  // Para valuar la cosecha al cosechar (no al vender): cosechas, campos con
+  // sus lotes, cultivo de cada lote, contratos a futuro y precios de pizarra
+  const [agroExtra, setAgroExtra] = useState({ cosechas: [], campos: [], planes: [], contratos: [], preciosManual: {} })
   // Moneda de toda la pestaña de Reportes. Todo se calcula en pesos y, si se
   // elige USD, se divide por UNA sola cotización (la que se ve arriba), no
   // por el dólar del día de cada operación. La cotización arranca con la de
@@ -98,7 +101,7 @@ export default function Reportes({ usuario }) {
       supabase.from('compras_insumos').select('total, fecha, creado_en').eq('insumo_tipo', 'agro'),
       supabase.from('servicios_terceros').select('total, monto_negro, iva_pct, cliente, es_prueba, fecha, creado_en, tipo_servicio, orden_trabajo_id').or('tipo_servicio.eq.tercero,orden_trabajo_id.not.is.null'),
       supabase.from('mano_obra_servicios').select('monto_calculado, creado_en'),
-      supabase.from('ventas_granos').select('total, neto, kg, precio_tn, iva_pct, comprador, observaciones, fecha, creado_en'),
+      supabase.from('ventas_granos').select('id, cultivo, contrato_id, estado, total, neto, kg, precio_tn, iva_pct, comprador, observaciones, fecha, creado_en'),
       supabase.from('activos').select('id, valor_compra, valor_actual, valor_usd, vida_util_anios, pct_feedlot, pct_agricultura, pct_servicios, pct_alfalfa, estado, fecha_compra'),
       supabase.from('pagos_creditos').select('monto, fecha_pago, estado, creditos(activo_id, compras_insumos(insumo_tipo))').eq('estado', 'pagado'),
       supabase.from('eventos_sanitarios').select('producto, cantidad_ml, creado_en').order('creado_en', { ascending: false }).limit(3000),
@@ -107,9 +110,19 @@ export default function Reportes({ usuario }) {
       supabase.from('movimientos').select('fecha, cantidad, tipo, motivo').in('tipo', ['ajuste_manual', 'conteo_fisico', 'correccion_datos']),
       supabase.from('fletes').select('lote_id, fecha, monto, cantidad'),
       supabase.from('configuracion').select('valor').eq('clave', 'cotizacion_dolar_agro').maybeSingle(),
-      supabase.from('ordenes_trabajo').select('fecha, costo_total, iva_pct, productos, es_propia, estado').eq('estado', 'completado'),
-      supabase.from('vencimientos_arriendo').select('fecha_vencimiento, pagado_en, monto_total, estado').eq('estado', 'pagado'),
+      supabase.from('ordenes_trabajo').select('fecha, costo_total, iva_pct, productos, es_propia, estado, tipo, campo_id, lote_id, campana_id').eq('estado', 'completado'),
+      supabase.from('vencimientos_arriendo').select('fecha_vencimiento, pagado_en, monto_total, estado, periodo_desde, periodo_meses').eq('estado', 'pagado'),
     ])
+    const [{ data: cos }, { data: cam }, { data: pla }, { data: ctr }, { data: prRef }] = await Promise.all([
+      supabase.from('cosechas').select('fecha, campo_id, lote_id, cultivo, kg_totales, campana_id'),
+      supabase.from('campos').select('id, nombre, lotes_agricolas(id, superficie_ha)'),
+      supabase.from('plan_cultivos').select('campo_id, lote_id, cultivo, campana_id, fecha_siembra'),
+      supabase.from('contratos_granos').select('id, cultivo, toneladas, precio_usd_tn, estado'),
+      supabase.from('configuracion').select('valor').eq('clave', 'precios_ref_granos').maybeSingle(),
+    ])
+    let preciosManual = {}
+    try { preciosManual = prRef?.valor ? JSON.parse(prRef.valor) : {} } catch { preciosManual = {} }
+    setAgroExtra({ cosechas: cos || [], campos: cam || [], planes: pla || [], contratos: (ctr || []).filter(c => c.estado !== 'anulado'), preciosManual })
     setOrdenesAgro(otAgro || [])
     setArriendosAgro(arrAgro || [])
     setDolarHoy(parseFloat(dolarCfg?.valor) || null)
@@ -896,7 +909,7 @@ export default function Reportes({ usuario }) {
     for (let i = 0; i < partes; i++) { const k = sumarMeses(key, i); if (k > mesHoy) break; sumarA(k, (g.monto || 0) * factor / partes) }
   }
   const rentabilidadPorMesAgro = {}
-  const asegurarMesAgro = key => { if (!rentabilidadPorMesAgro[key]) rentabilidadPorMesAgro[key] = { ingreso: 0, costoInsumos: 0, costoLabores: 0, costoArriendos: 0, costoManoObra: 0, costoGastos: 0 } }
+  const asegurarMesAgro = key => { if (!rentabilidadPorMesAgro[key]) rentabilidadPorMesAgro[key] = { ingreso: 0, ingresoProduccion: 0, ingresoComercial: 0, ingresoOtras: 0, costoInsumos: 0, costoLabores: 0, costoArriendos: 0, costoManoObra: 0, costoGastos: 0 } }
   // Ingreso NETO de granos (igual que en Agricultura): el neto de la
   // liquidación si está; las ventas internas al feedlot sin IVA; si no, el
   // precio pactado × kg o el total sin el IVA de granos
@@ -908,26 +921,114 @@ export default function Reportes({ usuario }) {
     if (pactado > 0 && total > 0 && Math.abs(pactado - total) / total > 0.01) return pactado
     return total / (1 + (parseFloat(v.iva_pct) || 10.5) / 100)
   }
+  // ── Agricultura por lo PRODUCIDO, no por lo vendido (criterio RT 22) ──
+  // 1) La cosecha es ingreso el mes que se cosecha: kg × precio de
+  //    referencia (pizarra cargada a mano o contratos a futuro, menos 10% de
+  //    gastos de comercialización; si no hay ninguno, el promedio neto de lo
+  //    vendido de ese cultivo, que ya viene neto).
+  // 2) Al vender un grano que tiene cosecha registrada, entra solo la
+  //    diferencia entre lo cobrado (neto) y su valor en stock: el resultado
+  //    comercial de haber guardado/vendido. Lo que no tiene cosecha cargada
+  //    (rollos, alfalfa, urea...) sigue entrando al venderse.
+  // 3) Los insumos y labores de un lote quedan como "sementera en curso"
+  //    (activo, al costo) y pasan a costo el mes en que ese lote se cosecha.
+  const GASTOS_COMERCIALIZACION = 0.10
+  const cultivosConCosecha = new Set(agroExtra.cosechas.map(c => c.cultivo).filter(Boolean))
+  const precioRefTn = {} // $/tn neto, por cultivo
+  const fuentePrecioRef = {}
+  cultivosConCosecha.forEach(cultivo => {
+    const man = parseFloat(agroExtra.preciosManual?.[cultivo])
+    if (man > 0 && dolarHoy) { precioRefTn[cultivo] = man * dolarHoy * (1 - GASTOS_COMERCIALIZACION); fuentePrecioRef[cultivo] = `pizarra US$ ${man}/tn −10%`; return }
+    const entregado = c => ventasGranos.filter(v => v.contrato_id === c.id).reduce((t, v) => t + (parseFloat(v.kg) || 0), 0) / 1000
+    const ctr = agroExtra.contratos.filter(c => c.cultivo === cultivo).map(c => ({ tn: Math.max(0, (parseFloat(c.toneladas) || 0) - entregado(c)), usd: parseFloat(c.precio_usd_tn) || 0 })).filter(c => c.tn > 0 && c.usd > 0)
+    const tnC = ctr.reduce((t, c) => t + c.tn, 0)
+    if (tnC > 0 && dolarHoy) { const usd = ctr.reduce((t, c) => t + c.tn * c.usd, 0) / tnC; precioRefTn[cultivo] = usd * dolarHoy * (1 - GASTOS_COMERCIALIZACION); fuentePrecioRef[cultivo] = `contratos US$ ${Math.round(usd)}/tn −10%`; return }
+    const vend = ventasGranos.filter(v => v.cultivo === cultivo && v.estado !== 'pactada' && parseFloat(v.kg) > 0)
+    const kgV = vend.reduce((t, v) => t + parseFloat(v.kg), 0)
+    if (kgV > 0) { precioRefTn[cultivo] = vend.reduce((t, v) => t + netoGrano(v), 0) / kgV * 1000; fuentePrecioRef[cultivo] = 'promedio neto vendido' }
+  })
+  const valorStockKg = cultivo => (precioRefTn[cultivo] || 0) / 1000
+  const kgStockGranos = {}
+  agroExtra.cosechas.forEach(c => {
+    const key = mesKey(c.fecha); if (!key) return
+    asegurarMesAgro(key)
+    rentabilidadPorMesAgro[key].ingresoProduccion += (parseFloat(c.kg_totales) || 0) * valorStockKg(c.cultivo)
+    kgStockGranos[c.cultivo] = (kgStockGranos[c.cultivo] || 0) + (parseFloat(c.kg_totales) || 0)
+  })
   ventasGranos.forEach(vg => {
     const key = mesKey(vg.fecha || vg.creado_en)
     if (!key) return
     asegurarMesAgro(key)
-    rentabilidadPorMesAgro[key].ingreso += netoGrano(vg)
+    const neto = netoGrano(vg)
+    const kg = parseFloat(vg.kg) || 0
+    if (cultivosConCosecha.has(vg.cultivo) && kg > 0 && precioRefTn[vg.cultivo]) {
+      rentabilidadPorMesAgro[key].ingresoComercial += neto - kg * valorStockKg(vg.cultivo)
+      kgStockGranos[vg.cultivo] = (kgStockGranos[vg.cultivo] || 0) - kg
+    } else {
+      rentabilidadPorMesAgro[key].ingresoOtras += neto
+    }
   })
-  // Costos por lo que se USA (órdenes realizadas: insumos a su precio guardado
-  // + labores), no por lo que se compra: comprar herbicidas que quedan en el
-  // galpón no es costo del mes. Más los arriendos pagados.
+  const stockGranosValuado = Object.entries(kgStockGranos).reduce((t, [cult, kg]) => t + Math.max(0, kg) * valorStockKg(cult), 0)
+
+  // Sementera: costo de cada orden, acumulado por campo/lote hasta su cosecha
+  const lotesDeCampo = id => agroExtra.campos.find(c => c.id === id)?.lotes_agricolas || []
+  const cultivoLote = (campoId, loteId, fecha) => {
+    const ps = agroExtra.planes.filter(pl => pl.campo_id === campoId && (pl.lote_id || null) === (loteId || null) && (!pl.fecha_siembra || pl.fecha_siembra <= fecha))
+      .sort((x, y) => (y.fecha_siembra || '').localeCompare(x.fecha_siembra || ''))
+    return ps[0]?.cultivo || null
+  }
+  const vaDirectoACosto = (o, loteId) => /cosecha|volteo|rollo|silo/i.test(o.tipo || '') || /alfalfa/i.test(cultivoLote(o.campo_id, loteId, o.fecha) || '')
+  const costosOrden = o => ({
+    labores: (parseFloat(o.costo_total) || 0) / (1 + (parseFloat(o.iva_pct) || 0) / 100), // IVA de la labor = crédito fiscal
+    insumos: (o.productos || []).filter(p => !p.aporta_contratista).reduce((t, p) => t + (parseFloat(p.total) || 0) * (parseFloat(p.precio_ars) || 0), 0),
+  })
+  const pendientes = [] // { campo_id, lote_id, fecha, insumos, labores }
   ordenesAgro.forEach(o => {
     const key = mesKey(o.fecha); if (!key) return
-    asegurarMesAgro(key)
-    // Labor facturada: el IVA se recupera como crédito fiscal → costo neto
-    rentabilidadPorMesAgro[key].costoLabores += (parseFloat(o.costo_total) || 0) / (1 + (parseFloat(o.iva_pct) || 0) / 100)
-    rentabilidadPorMesAgro[key].costoInsumos += (o.productos || []).filter(p => !p.aporta_contratista).reduce((t, p) => t + (parseFloat(p.total) || 0) * (parseFloat(p.precio_ars) || 0), 0)
+    const { labores, insumos } = costosOrden(o)
+    // Orden de todo el campo en un campo con lotes: se reparte por hectárea
+    const lotes = lotesDeCampo(o.campo_id)
+    const partes = !o.lote_id && lotes.length
+      ? (() => { const haT = lotes.reduce((t, l) => t + (parseFloat(l.superficie_ha) || 0), 0) || lotes.length; return lotes.map(l => ({ lote_id: l.id, f: (parseFloat(l.superficie_ha) || (haT === lotes.length ? 1 : 0)) / haT })) })()
+      : [{ lote_id: o.lote_id || null, f: 1 }]
+    partes.forEach(({ lote_id, f }) => {
+      if (vaDirectoACosto(o, lote_id)) {
+        asegurarMesAgro(key)
+        rentabilidadPorMesAgro[key].costoLabores += labores * f
+        rentabilidadPorMesAgro[key].costoInsumos += insumos * f
+      } else {
+        pendientes.push({ campo_id: o.campo_id, lote_id, fecha: o.fecha, insumos: insumos * f, labores: labores * f })
+      }
+    })
   })
+  // Cada cosecha libera lo acumulado de su campo/lote (si se cargó sin lote en
+  // un campo con lotes, libera todos los lotes del campo)
+  ;[...agroExtra.cosechas].sort((x, y) => (x.fecha || '').localeCompare(y.fecha || '')).forEach(c => {
+    const key = mesKey(c.fecha); if (!key) return
+    pendientes.forEach(pd => {
+      if (pd.liberado || pd.campo_id !== c.campo_id || pd.fecha > c.fecha) return
+      if (c.lote_id && (pd.lote_id || null) !== c.lote_id) return
+      pd.liberado = key
+      asegurarMesAgro(key)
+      rentabilidadPorMesAgro[key].costoInsumos += pd.insumos
+      rentabilidadPorMesAgro[key].costoLabores += pd.labores
+    })
+  })
+  const sementeraEnCurso = pendientes.filter(pd => !pd.liberado).reduce((t, pd) => t + pd.insumos + pd.labores, 0)
+
+  // Arriendos: repartidos mes a mes en su período (si está cargado); si no,
+  // el mes en que se pagaron
   arriendosAgro.forEach(a => {
+    const monto = parseFloat(a.monto_total) || 0
+    const meses = parseInt(a.periodo_meses) || 0
+    if (a.periodo_desde && meses > 0) {
+      const k0 = mesKey(a.periodo_desde); if (!k0) return
+      for (let i = 0; i < meses; i++) { const k = sumarMeses(k0, i); asegurarMesAgro(k); rentabilidadPorMesAgro[k].costoArriendos += monto / meses }
+      return
+    }
     const key = mesKey(a.pagado_en || a.fecha_vencimiento); if (!key) return
     asegurarMesAgro(key)
-    rentabilidadPorMesAgro[key].costoArriendos += parseFloat(a.monto_total) || 0
+    rentabilidadPorMesAgro[key].costoArriendos += monto
   })
   gastosGenerales.forEach(g => repartirGasto(g, g.actividad === 'Agricultura' ? 1 : g.actividad === 'General' ? 1 / 3 : 0, (k, m) => { asegurarMesAgro(k); rentabilidadPorMesAgro[k].costoGastos += m }))
   pagosEmpleados.forEach(pe => {
@@ -937,7 +1038,8 @@ export default function Reportes({ usuario }) {
     if (actividad === 'Agricultura') { asegurarMesAgro(key); rentabilidadPorMesAgro[key].costoManoObra += pe.monto || 0 }
     else if (actividad === 'General') { asegurarMesAgro(key); rentabilidadPorMesAgro[key].costoManoObra += (pe.monto || 0) / 3 }
   })
-  const rentabilidadMensualAgro = Object.entries(rentabilidadPorMesAgro).sort((a, b) => b[0].localeCompare(a[0])).map(([mes, d]) => {
+  const rentabilidadMensualAgro = Object.entries(rentabilidadPorMesAgro).sort((a, b) => b[0].localeCompare(a[0])).map(([mes, d0]) => {
+    const d = { ...d0, ingreso: d0.ingresoProduccion + d0.ingresoComercial + d0.ingresoOtras }
     const costoTotal = d.costoInsumos + (d.costoLabores || 0) + (d.costoArriendos || 0) + d.costoManoObra + d.costoGastos
     const resultado = d.ingreso - costoTotal
     const indice = costoTotal > 0 ? (resultado / costoTotal * 100) : null
@@ -2204,15 +2306,22 @@ export default function Reportes({ usuario }) {
           S={S} fm={fm} fM={fM} titulo="Agricultura" anio={anioLabel} esCargaParcial={esCargaParcial}
           anual={rentabilidadAnualAgro} indiceAnual={indiceAnualAgro} mensual={rentabilidadMensualAgro}
           columnas={[
-            { key: 'ingreso', label: 'Ventas de granos (netas)', color: S.green },
-            { key: 'costoInsumos', label: 'Insumos usados', color: S.muted },
-            { key: 'costoLabores', label: 'Labores', color: S.muted },
+            { key: 'ingresoProduccion', label: 'Cosecha valuada', color: S.green },
+            { key: 'ingresoComercial', label: 'Venta vs. valor en stock', color: S.green },
+            { key: 'ingresoOtras', label: 'Otras ventas (rollos, etc.)', color: S.green },
+            { key: 'costoInsumos', label: 'Insumos (lotes cosechados)', color: S.muted },
+            { key: 'costoLabores', label: 'Labores (lotes cosechados)', color: S.muted },
             { key: 'costoArriendos', label: 'Arriendos', color: S.muted },
             { key: 'costoManoObra', label: 'Mano de obra', color: S.muted },
             { key: 'costoGastos', label: 'Gastos generales', color: S.muted },
           ]}
           subInversion="insumos usados + labores + arriendos + mano de obra + gastos + amortización de maquinaria"
-          nota="Ventas de granos netas (sin IVA; las internas al feedlot sin IVA) contra los insumos realmente usados en las órdenes (a su precio guardado), las labores (contratistas y trabajos propios), los arriendos pagados, la mano de obra (General en tercios) y los gastos de Agricultura (sin inversiones; anuales ÷ 12). La amortización de maquinaria se suma solo al total anual. Ojo: mes a mes no sirve para Agricultura (se cobra en la cosecha lo que se gastó meses antes): para eso, Agricultura → Rentabilidad por lote, por campaña."
+          nota="Criterio de lo producido: la cosecha entra como ingreso el mes en que se cosecha (kg × precio de referencia: pizarra o contratos −10% de gastos de comercialización; si no hay, el promedio neto vendido). Al vender, entra solo la diferencia entre lo cobrado y el valor en stock. Los insumos y labores de cada lote quedan como sementera en curso y pasan a costo el mes que se cosecha ese lote (cosecha, volteo, rollos, silo y alfalfa van directo). Arriendos repartidos en su período; mano de obra (General en tercios) y gastos de Agricultura en el mes. La amortización de maquinaria se suma solo al total anual."
+          extras={[
+            { label: 'Sementera en curso', val: fM(sementeraEnCurso, 1), sub: 'insumos y labores de lotes todavía sin cosechar (al costo)' },
+            { label: 'Stock de granos valuado', val: fM(stockGranosValuado, 1), sub: Object.entries(kgStockGranos).filter(([, kg]) => kg > 0).map(([c, kg]) => `${c} ${Math.round(kg / 1000)} tn`).join(' · ') || 'sin stock' },
+            { label: 'Precios de referencia', val: Object.keys(precioRefTn).length ? Object.entries(precioRefTn).map(([c, pr]) => `${c} ${fm(pr)}/tn`).join(' · ') : '—', sub: Object.entries(fuentePrecioRef).map(([c, f]) => `${c}: ${f}`).join(' · '), size: 13 },
+          ]}
         />
       )}
 
@@ -2243,7 +2352,7 @@ export default function Reportes({ usuario }) {
 
 // Cuadro de rentabilidad mensual/anual reutilizable, para Agricultura y Servicios
 // (Feedlot tiene el suyo propio más completo, arriba, con más pestañas).
-function SeccionRentabilidadActividad({ S, fm, fM, esCargaParcial = () => false, titulo, anio, anual, indiceAnual, mensual, columnas, subInversion, nota }) {
+function SeccionRentabilidadActividad({ S, fm, fM, esCargaParcial = () => false, extras = [], titulo, anio, anual, indiceAnual, mensual, columnas, subInversion, nota }) {
   return (
     <div>
       <SectionHeader title={`Rentabilidad — ${titulo}`} sub={`Índice de rentabilidad ${anio}`} />
@@ -2255,6 +2364,11 @@ function SeccionRentabilidadActividad({ S, fm, fM, esCargaParcial = () => false,
           <Stat label="Resultado" val={anual.costoTotal > 0 || anual.ingreso > 0 ? fM(anual.resultado, 1) : '—'} color={anual.resultado >= 0 ? S.green : S.red} />
           <Stat label="Índice de rentabilidad anual" val={indiceAnual !== null ? `${indiceAnual.toFixed(1)}%` : '—'} sub="resultado / inversión total del año en curso" color={indiceAnual !== null ? (indiceAnual >= 0 ? S.green : S.red) : S.hint} />
         </div>
+        {extras.length > 0 && (
+          <div style={{ display: 'grid', gridTemplateColumns: `repeat(${extras.length}, 1fr)`, gap: 10, marginBottom: '1.25rem' }}>
+            {extras.map(e => <Stat key={e.label} label={e.label} val={e.val} sub={e.sub} size={e.size} />)}
+          </div>
+        )}
         <div style={{ fontSize: 11, color: S.hint, marginBottom: '1rem' }}>{nota}</div>
         {mensual.length === 0 ? (
           <div style={{ padding: '2rem', textAlign: 'center', color: S.hint, fontSize: 13 }}>Todavía no hay datos suficientes de {titulo} para calcular nada acá — a medida que cargues información, esta pantalla se va a ir completando sola.</div>
@@ -2279,7 +2393,7 @@ function SeccionRentabilidadActividad({ S, fm, fM, esCargaParcial = () => false,
                       {new Date(m.mes + '-01T12:00:00').toLocaleDateString('es-AR', { month: 'long', year: 'numeric' })}
                     </td>
                     {columnas.map(c => (
-                      <td key={c.key} style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: c.color }}>{m[c.key] > 0 ? fM(m[c.key], 2) : '—'}</td>
+                      <td key={c.key} style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: (m[c.key] || 0) < 0 ? S.red : c.color }}>{Math.abs(m[c.key] || 0) >= 1 ? fM(m[c.key], 2) : '—'}</td>
                     ))}
                     <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600 }}>{m.costoTotal > 0 ? fM(m.costoTotal, 2) : '—'}</td>
                     <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: m.resultado >= 0 ? S.green : S.red }}>{m.costoTotal > 0 || m.ingreso > 0 ? fM(m.resultado, 2) : '—'}</td>
