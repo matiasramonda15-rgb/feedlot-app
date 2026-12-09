@@ -194,7 +194,12 @@ export function calcMesGDP(lotesData, ventasData, racionesData, fechaInicio, fec
     const ing = lotesData.filter(l => l.fecha_ingreso >= d0 && l.fecha_ingreso < d1).reduce((t, l) => t + (l.cantidad || 0), 0)
     const ven = ventasData.filter(v => { const f = local(v.creado_en); return f >= d0 && f < d1 }).reduce((t, v) => t + (v.cantidad || 0), 0)
     // Muertes (Sanidad) y ajustes por conteo físico (Corrales) del mismo tramo
-    const muertes = (lookups?.mortalidad || []).filter(m => m.fecha >= d0 && m.fecha < d1).reduce((t, m) => t + (parseInt(m.cantidad) || 0), 0)
+    // La muerte se cuenta el día en que se CARGÓ (no el día en que murió el
+    // animal): el corral la descuenta recién cuando se carga, igual que las
+    // ventas. Una muerte del 29/11 cargada el 01/12 aparecía como +1 cab
+    // "sin explicar" en noviembre y −1 en diciembre.
+    const fechaMuerte = m => { const c = m.creado_en ? local(m.creado_en) : null; return c && c > (m.fecha || '') ? c : m.fecha }
+    const muertes = (lookups?.mortalidad || []).filter(m => { const f = fechaMuerte(m); return f >= d0 && f < d1 }).reduce((t, m) => t + (parseInt(m.cantidad) || 0), 0)
     // Los ajustes por conteo siguen con el tramo de antes (hasta el último
     // conteo del mes): las correcciones de datos del 31/08 a la noche eran de
     // corrales que no figuraban en los conteos, y con el tramo nuevo
