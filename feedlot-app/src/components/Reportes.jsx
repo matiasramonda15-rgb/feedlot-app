@@ -15,6 +15,13 @@ const S = {
   purple: '#3D1A6B', purpleLight: '#F0EAFB',
 }
 
+// Primer mes con TODOS los datos de todas las actividades cargados (gastos
+// generales, sueldos, arriendos, servicios...). Los meses anteriores se
+// cargaron de a poco y distorsionan los resultados: no entran en ningún
+// resultado anual. En 2027 en adelante no afecta (el año arranca en enero).
+const INICIO_DATOS_COMPLETOS = '2026-09'
+const nombreMesCorto = mes => new Date(mes + '-01T12:00:00').toLocaleDateString('es-AR', { month: 'long' })
+
 function Stat({ label, val, sub, color, size = 22 }) {
   return (
     <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 8, padding: '1rem' }}>
@@ -366,6 +373,13 @@ export default function Reportes({ usuario }) {
     return { mes, ...d, costoTotal, resultado, indice }
   })
   const anioActualStr = String(new Date().getFullYear())
+  // Desde qué mes cuenta el "resultado anual": enero, o el inicio de los
+  // datos completos si cae dentro de este año (2026: desde septiembre).
+  const inicioAnual = `${anioActualStr}-01` < INICIO_DATOS_COMPLETOS ? INICIO_DATOS_COMPLETOS : `${anioActualStr}-01`
+  const mesInicioAnual = inicioAnual.startsWith(anioActualStr) ? parseInt(inicioAnual.slice(5, 7)) : 13
+  const enPeriodoAnual = mes => !!mes && mes.startsWith(anioActualStr) && mes >= inicioAnual
+  const anioLabel = mesInicioAnual > 1 ? `${anioActualStr} (desde ${nombreMesCorto(inicioAnual)})` : anioActualStr
+  const esCargaParcial = mes => mes < INICIO_DATOS_COMPLETOS
 
   // ── Amortización de maquinaria/herramientas, repartida por actividad ──
   // Reparte el valor de compra de cada activo entre los años de vida útil
@@ -374,6 +388,8 @@ export default function Reportes({ usuario }) {
   // cargado en cada activo. Si se compró durante este año, se prorratea solo
   // por los meses que ya pasaron desde la compra.
   const amortizacionPorActividad = { feedlot: 0, agricultura: 0, servicios: 0 }
+  // Amortización de UN mes (año completo ÷ 12), para cálculos por período
+  const amortMensualPorActividad = { feedlot: 0, agricultura: 0, servicios: 0 }
   // Si el activo tiene VALOR DE REPOSICIÓN EN USD, la amortización se calcula
   // con ese valor al dólar del día: se mantiene actualizada y no se "termina"
   // aunque la máquina haya pasado su vida útil (lo que importa es cuánto
@@ -381,14 +397,15 @@ export default function Reportes({ usuario }) {
   const baseAmort = a => (parseFloat(a.valor_usd) > 0 && dolarHoy) ? parseFloat(a.valor_usd) * dolarHoy : (parseFloat(a.valor_compra) || 0)
   activos.filter(a => a.estado !== 'vendido' && baseAmort(a) > 0 && a.vida_util_anios > 0).forEach(a => {
     const amortAnioCompleto = baseAmort(a) / a.vida_util_anios
-    let amortEsteAnio = amortAnioCompleto
-    if (a.fecha_compra && a.fecha_compra.startsWith(anioActualStr)) {
-      const mesCompra = parseInt(a.fecha_compra.slice(5, 7))
-      const mesesRestantes = 13 - mesCompra // incluye el mes de compra
-      amortEsteAnio = amortAnioCompleto * (mesesRestantes / 12)
-    } else if (a.fecha_compra && a.fecha_compra.slice(0, 4) > anioActualStr) {
+    // Solo los meses del período anual (desde el inicio de los datos
+    // completos o desde la compra, lo que sea más tarde), incluido ese mes
+    let desdeMes = mesInicioAnual
+    if (a.fecha_compra && a.fecha_compra.startsWith(anioActualStr)) desdeMes = Math.max(desdeMes, parseInt(a.fecha_compra.slice(5, 7)))
+    let amortEsteAnio = amortAnioCompleto * (Math.max(0, 13 - desdeMes) / 12)
+    if (a.fecha_compra && a.fecha_compra.slice(0, 4) > anioActualStr) {
       amortEsteAnio = 0 // se compró después de este año (no debería pasar, pero por las dudas)
     }
+    amortMensualPorActividad.feedlot += amortAnioCompleto / 12 * ((a.pct_feedlot || 0) / 100)
     amortizacionPorActividad.feedlot += amortEsteAnio * ((a.pct_feedlot || 0) / 100)
     amortizacionPorActividad.agricultura += amortEsteAnio * (((a.pct_agricultura || 0) + (a.pct_alfalfa || 0)) / 100)
     amortizacionPorActividad.servicios += amortEsteAnio * ((a.pct_servicios || 0) / 100)
@@ -402,7 +419,7 @@ export default function Reportes({ usuario }) {
   // insumo (Alimentación/Sanidad → Feedlot, Agro → Agricultura). Si no hay
   // ninguna de las dos referencias, se asume Feedlot por defecto.
   const costoCreditosPorActividad = { feedlot: 0, agricultura: 0, servicios: 0 }
-  pagosCreditos.filter(p => p.fecha_pago && p.fecha_pago.startsWith(anioActualStr)).forEach(p => {
+  pagosCreditos.filter(p => p.fecha_pago && enPeriodoAnual(p.fecha_pago.slice(0, 7))).forEach(p => {
     const monto = p.monto || 0
     const activo = p.creditos?.activo_id ? activos.find(a => a.id === p.creditos.activo_id) : null
     if (activo) {
@@ -416,7 +433,7 @@ export default function Reportes({ usuario }) {
     }
   })
 
-  const mesesDelAnio = rentabilidadMensual.filter(m => m.mes.startsWith(anioActualStr))
+  const mesesDelAnio = rentabilidadMensual.filter(m => enPeriodoAnual(m.mes))
   const rentabilidadAnual = mesesDelAnio.reduce((acc, m) => ({
     ingreso: acc.ingreso + m.ingreso, costoTotal: acc.costoTotal + m.costoTotal, resultado: acc.resultado + m.resultado,
   }), { ingreso: 0, costoTotal: 0, resultado: 0 })
@@ -671,7 +688,7 @@ export default function Reportes({ usuario }) {
     const valorCab = cabComp > 0 ? compras / cabComp : (costoPromedioPorAnimalComprado || 0)
     const varHacienda = (stockFin - stockIni) * valorCab
     // Amortización de máquinas y equipos del feedlot (parte proporcional del período)
-    const amort = (amortizacionPorActividad.feedlot || 0) / 12 * ms.length
+    const amort = (amortMensualPorActividad.feedlot || 0) * ms.length
     const resultado = ventasNetas - compras - fletesP - alim - sanidad - mo - gastos + varHacienda - amort
     return { periodo: `${ms[0].mes} – ${ms[ms.length - 1].mes}`, meses: ms.length, ventasNetas, cabVend, compras, cabComp, fletesP, alim, sanidad, mo, gastos, stockIni, stockFin, valorCab, varHacienda, resultado, muertesP, ajustesP, amort }
   })()
@@ -926,7 +943,7 @@ export default function Reportes({ usuario }) {
     const indice = costoTotal > 0 ? (resultado / costoTotal * 100) : null
     return { mes, ...d, costoTotal, resultado, indice }
   })
-  const mesesDelAnioAgro = rentabilidadMensualAgro.filter(mm => mm.mes.startsWith(anioActualStr))
+  const mesesDelAnioAgro = rentabilidadMensualAgro.filter(mm => enPeriodoAnual(mm.mes))
   const rentabilidadAnualAgro = mesesDelAnioAgro.reduce((acc, mm) => ({
     ingreso: acc.ingreso + mm.ingreso, costoTotal: acc.costoTotal + mm.costoTotal, resultado: acc.resultado + mm.resultado,
   }), { ingreso: 0, costoTotal: 0, resultado: 0 })
@@ -976,7 +993,7 @@ export default function Reportes({ usuario }) {
     const indice = costoTotal > 0 ? (resultado / costoTotal * 100) : null
     return { mes, ...d, costoTotal, resultado, indice }
   })
-  const mesesDelAnioServ = rentabilidadMensualServ.filter(mm => mm.mes.startsWith(anioActualStr))
+  const mesesDelAnioServ = rentabilidadMensualServ.filter(mm => enPeriodoAnual(mm.mes))
   const rentabilidadAnualServ = mesesDelAnioServ.reduce((acc, mm) => ({
     ingreso: acc.ingreso + mm.ingreso, ingresoTerceros: acc.ingresoTerceros + (mm.ingresoTerceros || 0), ingresoInterno: acc.ingresoInterno + (mm.ingresoInterno || 0),
     costoTotal: acc.costoTotal + mm.costoTotal, resultado: acc.resultado + mm.resultado,
@@ -1071,6 +1088,12 @@ export default function Reportes({ usuario }) {
         </div>
         {enUsd && <div style={{ width: '100%', fontSize: 11, color: S.muted }}>En dólares: todos los montos de Reportes se pasan a USD con esta cotización (una sola para todo, no el dólar del día de cada operación). La calculadora de compra sigue en pesos.</div>}
       </div>
+
+      {mesInicioAnual > 1 && (
+        <div style={{ fontSize: 11, color: S.muted, marginBottom: '1rem' }}>
+          Los resultados anuales de {anioActualStr} cuentan desde {nombreMesCorto(inicioAnual)}: los meses anteriores se cargaron de forma parcial (en las tablas mensuales aparecen atenuados) y la amortización se toma solo por esos meses. Desde enero de {Number(anioActualStr) + 1} el año se cuenta completo.
+        </div>
+      )}
 
       {/* Selector de actividad */}
       <div style={{ display: 'flex', gap: 8, marginBottom: '1.5rem' }}>
@@ -1566,18 +1589,18 @@ export default function Reportes({ usuario }) {
           {/* Índice de rentabilidad — toda la inversión vs todo el ingreso */}
           <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 10, padding: '1.25rem', marginBottom: '1.5rem' }}>
             <div style={{ fontSize: 11, fontWeight: 600, color: S.muted, textTransform: 'uppercase', letterSpacing: '.07em', marginBottom: '1rem' }}>
-              Índice de rentabilidad — {anioActualStr}
+              Índice de rentabilidad — {anioLabel}
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10, marginBottom: '1.25rem' }}>
-              <Stat label={`Ingreso ${anioActualStr}`} val={rentabilidadAnual.ingreso > 0 ? fM(rentabilidadAnual.ingreso, 1) : '—'} color={S.green} />
-              <Stat label={`Inversión total ${anioActualStr}`} val={rentabilidadAnual.costoTotal > 0 ? fM(rentabilidadAnual.costoTotal, 1) : '—'} sub="hacienda + alimentación + sanidad + mano de obra + gastos + amortización + créditos" />
+              <Stat label={`Ingreso ${anioLabel}`} val={rentabilidadAnual.ingreso > 0 ? fM(rentabilidadAnual.ingreso, 1) : '—'} color={S.green} />
+              <Stat label={`Inversión total ${anioLabel}`} val={rentabilidadAnual.costoTotal > 0 ? fM(rentabilidadAnual.costoTotal, 1) : '—'} sub="hacienda + alimentación + sanidad + mano de obra + gastos + amortización + créditos" />
               <Stat label="Resultado" val={rentabilidadAnual.costoTotal > 0 ? fM(rentabilidadAnual.resultado, 1) : '—'} color={rentabilidadAnual.resultado >= 0 ? S.green : S.red} />
               <Stat label="Índice de rentabilidad anual" val={indiceAnual !== null ? `${indiceAnual.toFixed(1)}%` : '—'} sub="resultado / inversión total del año en curso" color={indiceAnual !== null ? (indiceAnual >= 0 ? S.green : S.red) : S.hint} />
             </div>
             <div style={{ fontSize: 11, color: S.hint, marginBottom: '1rem' }}>
               Compara, mes a mes, todo lo que entró (ventas) contra todo lo que salió (compra de hacienda, alimentación, sanidad, mano de obra y gastos generales del feedlot).
               La mano de obra cuenta entero para el personal asignado a Feedlot, y un tercio para el personal "General" (se reparte entre Feedlot, Agricultura y Servicios).
-              La amortización de maquinaria ({fM(rentabilidadAnual.costoAmortizacion, 1)} este año) y las cuotas de crédito pagadas ({fM(rentabilidadAnual.costoCreditos, 1)} este año, repartidas según el % de uso del activo vinculado a cada crédito) se suman solo al total anual de arriba, no a la tabla mes a mes de abajo.
+              La amortización de maquinaria ({fM(rentabilidadAnual.costoAmortizacion, 1)} en {anioLabel}) y las cuotas de crédito pagadas ({fM(rentabilidadAnual.costoCreditos, 1)} en {anioLabel}, repartidas según el % de uso del activo vinculado a cada crédito) se suman solo al total anual de arriba, no a la tabla mes a mes de abajo.
             </div>
             {rentabilidadMensual.length === 0 ? (
               <div style={{ padding: '1.5rem', textAlign: 'center', color: S.hint, fontSize: 13 }}>Sin datos suficientes todavía.</div>
@@ -1593,7 +1616,7 @@ export default function Reportes({ usuario }) {
                   </thead>
                   <tbody>
                     {rentabilidadMensual.map(m => (
-                      <tr key={m.mes} style={{ borderBottom: `1px solid ${S.border}` }}>
+                      <tr key={m.mes} style={{ borderBottom: `1px solid ${S.border}`, opacity: esCargaParcial(m.mes) ? 0.45 : 1 }} title={esCargaParcial(m.mes) ? 'Mes con carga parcial de datos: no entra en el resultado anual' : undefined}>
                         <td style={{ padding: '9px 12px', fontWeight: 600, fontFamily: 'monospace' }}>
                           {new Date(m.mes + '-01T12:00:00').toLocaleDateString('es-AR', { month: 'long', year: 'numeric' })}
                         </td>
@@ -2178,7 +2201,7 @@ export default function Reportes({ usuario }) {
 
       {actividadVista === 'agricultura' && (
         <SeccionRentabilidadActividad
-          S={S} fm={fm} fM={fM} titulo="Agricultura" anio={anioActualStr}
+          S={S} fm={fm} fM={fM} titulo="Agricultura" anio={anioLabel} esCargaParcial={esCargaParcial}
           anual={rentabilidadAnualAgro} indiceAnual={indiceAnualAgro} mensual={rentabilidadMensualAgro}
           columnas={[
             { key: 'ingreso', label: 'Ventas de granos (netas)', color: S.green },
@@ -2195,7 +2218,7 @@ export default function Reportes({ usuario }) {
 
       {actividadVista === 'servicios' && (
         <SeccionRentabilidadActividad
-          S={S} fm={fm} fM={fM} titulo="Servicios" anio={anioActualStr}
+          S={S} fm={fm} fM={fM} titulo="Servicios" anio={anioLabel} esCargaParcial={esCargaParcial}
           anual={rentabilidadAnualServ} indiceAnual={indiceAnualServ} mensual={rentabilidadMensualServ}
           columnas={[
             { key: 'ingreso', label: 'Ingreso neto (terceros + internos)', color: S.green },
@@ -2209,7 +2232,7 @@ export default function Reportes({ usuario }) {
       )}
 
       {actividadVista === 'comparativa' && (
-        <SeccionComparativa S={S} fm={fm} fM={fM} anio={anioActualStr} actividades={actividadesComparativa}
+        <SeccionComparativa S={S} fm={fm} fM={fM} anio={anioLabel} actividades={actividadesComparativa}
           ingresoTotal={ingresoTotalEmpresa} inversionTotal={inversionTotalEmpresa}
           resultadoTotal={resultadoTotalEmpresa} indiceTotal={indiceTotalEmpresa} />
       )}
@@ -2220,7 +2243,7 @@ export default function Reportes({ usuario }) {
 
 // Cuadro de rentabilidad mensual/anual reutilizable, para Agricultura y Servicios
 // (Feedlot tiene el suyo propio más completo, arriba, con más pestañas).
-function SeccionRentabilidadActividad({ S, fm, fM, titulo, anio, anual, indiceAnual, mensual, columnas, subInversion, nota }) {
+function SeccionRentabilidadActividad({ S, fm, fM, esCargaParcial = () => false, titulo, anio, anual, indiceAnual, mensual, columnas, subInversion, nota }) {
   return (
     <div>
       <SectionHeader title={`Rentabilidad — ${titulo}`} sub={`Índice de rentabilidad ${anio}`} />
@@ -2251,7 +2274,7 @@ function SeccionRentabilidadActividad({ S, fm, fM, titulo, anio, anual, indiceAn
               </thead>
               <tbody>
                 {mensual.map(m => (
-                  <tr key={m.mes} style={{ borderBottom: `1px solid ${S.border}` }}>
+                  <tr key={m.mes} style={{ borderBottom: `1px solid ${S.border}`, opacity: esCargaParcial(m.mes) ? 0.45 : 1 }} title={esCargaParcial(m.mes) ? 'Mes con carga parcial de datos: no entra en el resultado anual' : undefined}>
                     <td style={{ padding: '9px 12px', fontWeight: 600, fontFamily: 'monospace' }}>
                       {new Date(m.mes + '-01T12:00:00').toLocaleDateString('es-AR', { month: 'long', year: 'numeric' })}
                     </td>
@@ -2315,7 +2338,7 @@ function SeccionComparativa({ S, fm, fM, anio, actividades, ingresoTotal, invers
   // defecto desde septiembre 2026: antes no estaban cargadas todas las
   // actividades completas y los números no son comparables.
   const nombreMes = mes => `${new Date(mes + '-01T12:00:00').toLocaleDateString('es-AR', { month: 'long' })} ${mes.slice(0, 4)}`
-  const [desdeTabla, setDesdeTabla] = useState(() => { try { return localStorage.getItem('reportes-ganancia-desde') || '2026-09' } catch { return '2026-09' } })
+  const [desdeTabla, setDesdeTabla] = useState(() => { try { return localStorage.getItem('reportes-ganancia-desde') || INICIO_DATOS_COMPLETOS } catch { return INICIO_DATOS_COMPLETOS } })
   function cambiarDesde(v) {
     setDesdeTabla(v)
     try { localStorage.setItem('reportes-ganancia-desde', v) } catch { /* sin storage */ }
