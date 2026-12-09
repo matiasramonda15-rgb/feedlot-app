@@ -3067,6 +3067,17 @@ export default function Servicios({ usuario, mobile, nav }) {
                     )}
                   </div>
                   <div style={{ display: 'flex', gap: 6, flexShrink: 0, marginLeft: 12 }}>
+                    {/* Terminar cosecha: deja de aparecer en el celular (sirve para campos propios y de terceros) */}
+                    <button onClick={async () => {
+                      const ocultar = !reg.oculto_movil
+                      if (ocultar && !confirm(`¿Terminaste de cosechar "${reg.campo}"? Deja de aparecer en el celular (para que no se sigan cargando descargas ahí), pero sigue acá en la compu con todos los viajes. La cosecha y el stock quedan igual.`)) return
+                      const { error } = await supabase.from('registros_mercaderia').update({ oculto_movil: ocultar }).eq('id', reg.id)
+                      if (error) { alert('Error: ' + error.message); return }
+                      setRegistros(prev => prev.map(r => r.id === reg.id ? { ...r, oculto_movil: ocultar } : r))
+                    }} title={reg.oculto_movil ? 'Vuelve a aparecer en el celular' : 'Deja de aparecer en el celular — sigue disponible acá en la compu'}
+                      style={{ padding: '6px 12px', fontSize: 12, background: reg.oculto_movil ? 'transparent' : S.amberLight, border: `1px solid ${reg.oculto_movil ? S.border : S.amber}`, color: reg.oculto_movil ? S.muted : S.amber, borderRadius: 6, cursor: 'pointer', fontWeight: 600 }}>
+                      {reg.oculto_movil ? '↩ Mostrar en celular' : '🏁 Terminar cosecha'}
+                    </button>
                     {isActivo && kgTotal > 0 && (
                       <button onClick={() => descargarPDFMercaderia(reg, desc, kgCamion, kgBolsa, kgOtro, kgTotal)}
                         style={{ padding: '6px 12px', fontSize: 12, background: S.accentLight, border: `1px solid ${S.accent}`, color: S.accent, borderRadius: 6, cursor: 'pointer', fontWeight: 600 }}>
