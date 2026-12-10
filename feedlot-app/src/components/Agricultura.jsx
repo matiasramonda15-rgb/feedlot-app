@@ -6508,6 +6508,44 @@ function TabRentabilidad({ campos, campanas, campanaActiva, ordenes, cosechas, v
     if (!yaExiste && !grupos[key]) grupos[key] = { campo_id: o.campo_id, lote_id: o.lote_id || null, cultivo: null, kg: 0 }
   })
 
+  // ── Cada orden va al cultivo que estaba en el lote en esa fecha ──
+  // Ciclos de cultivo de un campo/lote en una campaña (de TODOS los planes y
+  // cosechas, sin el filtro de cultivo): siembra y cosecha de cada uno.
+  // Antes cada fila sumaba todas las órdenes del lote en la campaña, así el
+  // trigo se llevaba también el barbecho y la siembra de la soja que vino
+  // después (y si había fila de los dos, esas órdenes se contaban dos veces).
+  function ciclosDelLugar(campoId, loteId, campanaId) {
+    const mismo = x => x.campo_id === campoId && (!x.lote_id || !loteId || x.lote_id === loteId) && (!campanaId || !x.campana_id || x.campana_id === campanaId)
+    const c = {}
+    ;(planes || []).filter(mismo).forEach(pl => { if (!pl.cultivo) return; c[pl.cultivo] = c[pl.cultivo] || { cultivo: pl.cultivo, siembra: null, cosecha: null }; if (pl.fecha_siembra && (!c[pl.cultivo].siembra || pl.fecha_siembra < c[pl.cultivo].siembra)) c[pl.cultivo].siembra = pl.fecha_siembra })
+    ;(cosechas || []).filter(mismo).forEach(co => { if (!co.cultivo) return; c[co.cultivo] = c[co.cultivo] || { cultivo: co.cultivo, siembra: null, cosecha: null }; if (co.fecha && (!c[co.cultivo].cosecha || co.fecha > c[co.cultivo].cosecha)) c[co.cultivo].cosecha = co.fecha })
+    return Object.values(c)
+  }
+  function cultivoDeOrden(o, loteId) {
+    const ciclos = ciclosDelLugar(o.campo_id, loteId, o.campana_id)
+    const d = o.fecha || ''
+    if (ciclos.length === 1) {
+      // Un solo cultivo y ya cosechado: lo que se hace después (que no sea la
+      // cosecha) es del cultivo que viene, aunque todavía no esté cargado
+      const c = ciclos[0]
+      if (c.cosecha && d > c.cosecha && !/cosecha/i.test(o.tipo || '')) return '__siguiente__'
+      return c.cultivo
+    }
+    if (!ciclos.length) return null
+    const dias = (a, b) => Math.abs(new Date(a) - new Date(b)) / 86400000
+    // La cosecha es del cultivo cosechado más cerca de esa fecha
+    if (/cosecha/i.test(o.tipo || '')) {
+      const cos = ciclos.filter(c => c.cosecha).sort((a, b) => dias(a.cosecha, d) - dias(b.cosecha, d))
+      if (cos.length) return cos[0].cultivo
+    }
+    // Lo demás: el cultivo que todavía no se cosechó a esa fecha (el que está
+    // en el lote, o el que viene: barbecho y siembra), el más temprano
+    const vivos = ciclos.filter(c => !c.cosecha || c.cosecha >= d).sort((a, b) => (a.siembra || a.cosecha || '9999').localeCompare(b.siembra || b.cosecha || '9999'))
+    if (vivos.length) return vivos[0].cultivo
+    // Después de todas las cosechas: al último cultivo cosechado
+    return ciclos.sort((a, b) => (b.cosecha || '').localeCompare(a.cosecha || ''))[0].cultivo
+  }
+
   const filas = Object.values(grupos).map(g => {
     const campo = campos.find(c => c.id === g.campo_id)
     const lote = g.lote_id ? campo?.lotes_agricolas?.find(l => l.id === g.lote_id) : null
@@ -6522,7 +6560,9 @@ function TabRentabilidad({ campos, campanas, campanaActiva, ordenes, cosechas, v
     const ordenesRel = ordenes.filter(o => o.estado !== 'emitida' &&
       o.campo_id === g.campo_id &&
       (!filtroCampana || o.campana_id === parseInt(filtroCampana)) &&
-      (o.lote_id ? o.lote_id === g.lote_id : true)
+      (o.lote_id ? o.lote_id === g.lote_id : true) &&
+      // Solo las órdenes de ESTE cultivo (si el lote tuvo más de uno en la campaña)
+      (!g.cultivo || (() => { const c = cultivoDeOrden(o, g.lote_id); return !c || c === g.cultivo })())
     )
     let costoInsumos = 0, costoLabores = 0
     const detalleInsumos = []
@@ -6621,6 +6661,68 @@ function TabRentabilidad({ campos, campanas, campanaActiva, ordenes, cosechas, v
 
   const lotesDelCampoFiltro = campoFiltro?.lotes_agricolas || []
 
+  // ── Resumen imprimible (PDF) de lo que se está viendo con los filtros ──
+  function imprimirRentabilidad() {
+    if (!filas.length) { alert('No hay lotes para imprimir con estos filtros'); return }
+    const esc = t => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const $ = n => `${M}${numAR(n)}`
+    const fd = f => f ? new Date(f + 'T12:00:00').toLocaleDateString('es-AR') : '—'
+    const tot = filas.reduce((t, f) => ({
+      ha: t.ha + (f.ha || 0), kg: t.kg + (f.kg || 0), ins: t.ins + f.costoInsumos, lab: t.lab + f.costoLabores, alq: t.alq + f.costoAlquiler, gas: t.gas + (f.costoGastos || 0),
+      cd: t.cd + f.costosDirectos, ing: t.ing + (f.ingresos || 0), mb: t.mb + (f.mb || 0),
+    }), { ha: 0, kg: 0, ins: 0, lab: 0, alq: 0, gas: 0, cd: 0, ing: 0, mb: 0 })
+    const titulo = [filtroCultivo || 'Todos los cultivos', campana?.nombre ? `Campaña ${campana.nombre}` : 'Todas las campañas', campoFiltro?.nombre].filter(Boolean).join(' · ')
+    const filasResumen = filas.map(f => `<tr>
+      <td>${esc(f.campoNombre)}<br><span class="sub">${esc(f.loteNombre)} · ${esc(f.cultivo || 'sin cultivo')}</span></td>
+      <td class="n">${numAR(f.ha, 1)}</td><td class="n">${f.sinCosechaAun ? '—' : numAR(f.kg / 1000, 1)}</td><td class="n">${f.sinCosechaAun ? '—' : numAR(f.rtoQqHa, 2)}</td>
+      <td class="n">${$(f.costoInsumos)}</td><td class="n">${$(f.costoLabores)}</td><td class="n">${$(f.costoAlquiler)}</td><td class="n">${f.costoGastos ? $(f.costoGastos) : '—'}</td>
+      <td class="n b">${$(f.costosDirectos)}</td><td class="n">${f.sinCosechaAun || !f.precioTn ? '—' : $(f.ingresos)}</td>
+      <td class="n b ${f.mb === null ? '' : f.mb >= 0 ? 'pos' : 'neg'}">${f.mb === null ? '—' : $(f.mb)}</td><td class="n">${f.mbHa === null ? '—' : $(f.mbHa)}</td></tr>`).join('')
+    const detalles = filas.map(f => `
+      <div class="lote">
+        <h3>${esc(f.campoNombre)} — ${esc(f.loteNombre)} · ${esc(f.cultivo || 'sin cultivo')} · ${numAR(f.ha, 1)} ha</h3>
+        <div class="kpis">
+          <span>Rendimiento: <b>${f.sinCosechaAun ? 'sin cosechar' : numAR(f.rtoQqHa, 2) + ' tn/ha (' + numAR(f.kg / 1000, 1) + ' tn)'}</b></span>
+          <span>Precio: <b>${f.precioTn ? $(f.precioTn) + '/tn' : '—'}</b>${f.fuentePrecioTn ? ' (' + esc(f.fuentePrecioTn) + ')' : ''}</span>
+          <span>Rto. indiferencia: <b>${f.rtoIndifTnHa !== null ? numAR(f.rtoIndifTnHa, 2) + ' tn/ha' : '—'}</b></span>
+          <span>Rentabilidad: <b>${f.rentabilidadPct !== null ? numAR(f.rentabilidadPct, 1) + '%' : '—'}</b></span>
+        </div>
+        <table><thead><tr><th>Fecha</th><th>Orden / insumo</th><th class="n">Dosis</th><th class="n">Cantidad</th><th class="n">Precio</th><th class="n">Total</th></tr></thead><tbody>
+          ${f.detalleOrdenes.map(o => `
+            <tr class="orden"><td>${fd(o.fecha)}</td><td>${esc(o.tipo)}${o.proveedor ? ' · ' + esc(o.proveedor) : o.esPropia ? ' · trabajo propio' : ''}</td><td></td><td></td><td class="n sub">labor ${$(o.costoLabores)}</td><td class="n b">${$(o.costoTotal)}</td></tr>
+            ${(o.insumos || []).map(i => `<tr><td></td><td class="ins">${esc(i.nombre)}</td><td class="n">${i.cantHa ? numAR(i.cantHa, 2) + ' ' + esc(i.unidad) + '/ha' : ''}</td><td class="n">${numAR(i.cantTotal, 2)} ${esc(i.unidad)}</td><td class="n">${i.precio ? $(i.precio) : 'sin precio'}</td><td class="n">${$(i.subtotal)}</td></tr>`).join('')}`).join('') || '<tr><td colspan="6" class="sub">Sin órdenes</td></tr>'}
+          ${f.detalleArriendo.map(a => `<tr class="orden"><td>${fd(a.fecha)}</td><td>Alquiler (${numAR(f.pctAlquiler * 100)}% del año al ${esc(f.cultivo || 'cultivo')})</td><td></td><td></td><td class="n sub">total ${$(a.montoTotal)}</td><td class="n b">${$(a.montoProrrateado)}</td></tr>`).join('')}
+          ${f.costoGastos ? `<tr class="orden"><td></td><td>Gastos del campo (prorrateados por ha)</td><td></td><td></td><td></td><td class="n b">${$(f.costoGastos)}</td></tr>` : ''}
+          <tr class="total"><td></td><td>Costos directos</td><td></td><td></td><td></td><td class="n">${$(f.costosDirectos)}</td></tr>
+        </tbody></table>
+      </div>`).join('')
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Rentabilidad — ${esc(titulo)}</title><style>
+      @page{size:A4 landscape;margin:12mm} body{font-family:'IBM Plex Sans',Arial,sans-serif;font-size:11px;color:#1A1916;margin:0;padding:16px}
+      h1{font-size:17px;margin:0 0 2px} h3{font-size:13px;margin:0 0 6px} .meta{color:#6B6760;margin-bottom:14px}
+      table{width:100%;border-collapse:collapse;margin-bottom:8px} th,td{border-bottom:1px solid #E2DDD6;padding:5px 7px;text-align:left;vertical-align:top}
+      th{background:#F7F5F0;font-size:10px;text-transform:uppercase;color:#6B6760} .n{text-align:right;font-family:monospace;white-space:nowrap} .b{font-weight:700}
+      .sub{color:#6B6760;font-size:10px} .pos{color:#1E5C2E} .neg{color:#7A1A1A} tfoot td{background:#E8F4EB;font-weight:700}
+      .lote{page-break-inside:avoid;margin-top:18px;border:1px solid #E2DDD6;border-radius:8px;padding:10px 12px}
+      .kpis{display:flex;gap:18px;flex-wrap:wrap;margin-bottom:8px;color:#6B6760} .kpis b{color:#1A1916}
+      tr.orden td{background:#FAF9F6;font-weight:600} td.ins{padding-left:18px} tr.total td{font-weight:700;border-top:2px solid #1A1916}
+      .no-print{text-align:center;margin:16px} @media print{.no-print{display:none}}
+    </style></head><body>
+      <h1>Rentabilidad — ${esc(titulo)}</h1>
+      <div class="meta">Ramonda Hnos S.A. · ${moneda === 'USD' ? 'En dólares (cada monto al dólar de su operación)' : 'En pesos'} · Emitido el ${new Date().toLocaleDateString('es-AR')}${filtroCultivo ? ` · Solo órdenes del ${esc(filtroCultivo.toLowerCase())}: lo que se hizo después de su cosecha va al cultivo siguiente` : ''}</div>
+      <table><thead><tr><th>Campo / lote</th><th class="n">Ha</th><th class="n">Tn</th><th class="n">Tn/ha</th><th class="n">Insumos</th><th class="n">Labores</th><th class="n">Alquiler</th><th class="n">Gastos</th><th class="n">Costos dir.</th><th class="n">Ingresos</th><th class="n">Margen bruto</th><th class="n">MB/ha</th></tr></thead>
+        <tbody>${filasResumen}</tbody>
+        <tfoot><tr><td>Total (${filas.length} lote${filas.length !== 1 ? 's' : ''})</td><td class="n">${numAR(tot.ha, 1)}</td><td class="n">${numAR(tot.kg / 1000, 1)}</td><td class="n">${tot.ha ? numAR(tot.kg / 1000 / tot.ha, 2) : '—'}</td>
+          <td class="n">${$(tot.ins)}</td><td class="n">${$(tot.lab)}</td><td class="n">${$(tot.alq)}</td><td class="n">${$(tot.gas)}</td><td class="n">${$(tot.cd)}</td><td class="n">${$(tot.ing)}</td><td class="n">${$(tot.mb)}</td><td class="n">${tot.ha ? $(tot.mb / tot.ha) : '—'}</td></tr></tfoot>
+      </table>
+      ${detalles}
+      <div class="no-print"><button onclick="window.print()" style="padding:9px 18px;background:#1E5C2E;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:13px">🖨 Imprimir / Guardar como PDF</button></div>
+    </body></html>`
+    const win = window.open('', '_blank')
+    if (!win) { alert('El navegador bloqueó la ventana: permití ventanas emergentes para esta página'); return }
+    win.document.write(html)
+    win.document.close()
+  }
+
   return (
     <div>
       <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 4 }}>Rentabilidad por lote</div>
@@ -6629,10 +6731,14 @@ function TabRentabilidad({ campos, campanas, campanaActiva, ordenes, cosechas, v
           Insumos desde las Órdenes de trabajo de cada lote · Alquiler del año de campaña (jul–jun) prorrateado por hectárea: 30% al trigo y 70% a la gruesa que sigue (100% si no hay trigo) · Precio de venta proyectado sobre lo efectivamente vendido
           {moneda === 'USD' && <div style={{ marginTop: 4 }}>En dólares: cada monto se convierte con el dólar del día de su operación{estimados > 0 ? <span style={{ color: S.amber }}> · {estimados} monto{estimados !== 1 ? 's' : ''} sin dólar cargado (se usó el más cercano en fecha)</span> : ''}.</div>}
         </div>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <button onClick={imprimirRentabilidad} title="Resumen de lo que estás viendo con los filtros (cultivo, campaña, campo, lote), listo para imprimir o guardar en PDF"
+          style={{ padding: '6px 14px', fontSize: 12, fontWeight: 600, background: S.surface, border: `1px solid ${S.border}`, color: S.accent, borderRadius: 6, cursor: 'pointer' }}>🖨 PDF</button>
         <div style={{ display: 'flex', border: `1px solid ${S.border}`, borderRadius: 6, overflow: 'hidden' }}>
           {['USD', 'ARS'].map(m => (
             <button key={m} onClick={() => setMoneda(m)} style={{ padding: '6px 14px', fontSize: 12, fontWeight: 600, border: 'none', cursor: 'pointer', background: moneda === m ? S.accent : S.surface, color: moneda === m ? '#fff' : S.muted }}>{m === 'USD' ? 'USD' : 'Pesos'}</button>
           ))}
+        </div>
         </div>
       </div>
 
