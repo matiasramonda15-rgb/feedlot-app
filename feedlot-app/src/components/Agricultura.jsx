@@ -6689,8 +6689,10 @@ function TabRentabilidad({ campos, campanas, campanaActiva, ordenes, cosechas, v
         </div>
         <table><thead><tr><th>Fecha</th><th>Orden / insumo</th><th class="n">Dosis</th><th class="n">Cantidad</th><th class="n">Precio</th><th class="n">Total</th></tr></thead><tbody>
           ${f.detalleOrdenes.map(o => `
-            <tr class="orden"><td>${fd(o.fecha)}</td><td>${esc(o.tipo)}${o.proveedor ? ' · ' + esc(o.proveedor) : o.esPropia ? ' · trabajo propio' : ''}</td><td></td><td></td><td class="n sub">labor ${$(o.costoLabores)}</td><td class="n b">${$(o.costoTotal)}</td></tr>
-            ${(o.insumos || []).map(i => `<tr><td></td><td class="ins">${esc(i.nombre)}</td><td class="n">${i.cantHa ? numAR(i.cantHa, 2) + ' ' + esc(i.unidad) + '/ha' : ''}</td><td class="n">${numAR(i.cantTotal, 2)} ${esc(i.unidad)}</td><td class="n">${i.precio ? `${M}${numAR(i.precio, 2)}` : 'sin precio'}</td><td class="n">${$(i.subtotal)}</td></tr>`).join('')}`).join('') || '<tr><td colspan="6" class="sub">Sin órdenes</td></tr>'}
+            <tr class="orden"><td>${fd(o.fecha)}</td><td colspan="5">${esc(o.tipo)}${o.proveedor ? ' · ' + esc(o.proveedor) : o.esPropia ? ' · trabajo propio' : ''}</td></tr>
+            ${(o.insumos || []).map(i => `<tr><td></td><td class="ins">${esc(i.nombre)}</td><td class="n">${i.cantHa ? numAR(i.cantHa, 2) + ' ' + esc(i.unidad) + '/ha' : ''}</td><td class="n">${numAR(i.cantTotal, 2)} ${esc(i.unidad)}</td><td class="n">${i.precio ? `${M}${numAR(i.precio, 2)}` : 'sin precio'}</td><td class="n">${$(i.subtotal)}</td></tr>`).join('')}
+            <tr><td></td><td class="ins">${o.esPropia ? 'Labor (trabajo propio)' : `Labor${o.proveedor ? ' ' + esc(o.proveedor) : ''}`}</td><td></td><td></td><td></td><td class="n ${o.costoLabores ? '' : 'sub'}">${o.costoLabores ? $(o.costoLabores) : (o.esPropia ? '—' : 'sin precio (falta la factura)')}</td></tr>
+            <tr class="subtotal"><td></td><td colspan="4">Total ${esc(o.tipo)} ${fd(o.fecha)}</td><td class="n">${$(o.costoTotal)}</td></tr>`).join('') || '<tr><td colspan="6" class="sub">Sin órdenes</td></tr>'}
           ${f.detalleArriendo.map(a => `<tr class="orden"><td>${fd(a.fecha)}</td><td>Alquiler (${numAR(f.pctAlquiler * 100)}% del año al ${esc(f.cultivo || 'cultivo')})</td><td></td><td></td><td class="n sub">total ${$(a.montoTotal)}</td><td class="n b">${$(a.montoProrrateado)}</td></tr>`).join('')}
           ${f.costoGastos ? `<tr class="orden"><td></td><td>Gastos del campo (prorrateados por ha)</td><td></td><td></td><td></td><td class="n b">${$(f.costoGastos)}</td></tr>` : ''}
           <tr class="total"><td></td><td>Costos directos</td><td></td><td></td><td></td><td class="n">${$(f.costosDirectos)}</td></tr>
@@ -6704,7 +6706,7 @@ function TabRentabilidad({ campos, campanas, campanaActiva, ordenes, cosechas, v
       .sub{color:#6B6760;font-size:10px} .pos{color:#1E5C2E} .neg{color:#7A1A1A} tfoot td{background:#E8F4EB;font-weight:700}
       .lote{page-break-inside:avoid;margin-top:18px;border:1px solid #E2DDD6;border-radius:8px;padding:10px 12px}
       .kpis{display:flex;gap:18px;flex-wrap:wrap;margin-bottom:8px;color:#6B6760} .kpis b{color:#1A1916}
-      tr.orden td{background:#FAF9F6;font-weight:600} td.ins{padding-left:18px} tr.total td{font-weight:700;border-top:2px solid #1A1916}
+      tr.orden td{background:#FAF9F6;font-weight:600;border-top:1px solid #C9C4BC} tr.subtotal td{font-weight:700;border-bottom:1px solid #C9C4BC} td.ins{padding-left:18px} tr.total td{font-weight:700;border-top:2px solid #1A1916}
       .no-print{text-align:center;margin:16px} @media print{.no-print{display:none}}
     </style></head><body>
       <h1>Rentabilidad — ${esc(titulo)}</h1>
