@@ -6689,9 +6689,9 @@ function TabRentabilidad({ campos, campanas, campanaActiva, ordenes, cosechas, v
         </div>
         <table><thead><tr><th>Fecha</th><th>Orden / insumo</th><th class="n">Dosis</th><th class="n">Cantidad</th><th class="n">Precio</th><th class="n">Total</th></tr></thead><tbody>
           ${f.detalleOrdenes.map(o => `
-            <tr class="orden"><td>${fd(o.fecha)}</td><td colspan="5">${esc(o.tipo)}${o.proveedor ? ' · ' + esc(o.proveedor) : o.esPropia ? ' · trabajo propio' : ''}</td></tr>
+            <tr class="orden"><td>${fd(o.fecha)}</td><td colspan="5">${esc(o.tipo)}</td></tr>
             ${(o.insumos || []).map(i => `<tr><td></td><td class="ins">${esc(i.nombre)}</td><td class="n">${i.cantHa ? numAR(i.cantHa, 2) + ' ' + esc(i.unidad) + '/ha' : ''}</td><td class="n">${numAR(i.cantTotal, 2)} ${esc(i.unidad)}</td><td class="n">${i.precio ? `${M}${numAR(i.precio, 2)}` : 'sin precio'}</td><td class="n">${$(i.subtotal)}</td></tr>`).join('')}
-            <tr><td></td><td class="ins">${o.esPropia ? 'Labor (trabajo propio)' : `Labor${o.proveedor ? ' ' + esc(o.proveedor) : ''}`}</td><td></td><td></td><td></td><td class="n ${o.costoLabores ? '' : 'sub'}">${o.costoLabores ? $(o.costoLabores) : (o.esPropia ? '—' : 'sin precio (falta la factura)')}</td></tr>
+            <tr><td></td><td class="ins">Labor — ${o.esPropia ? 'trabajo propio' : esc(o.proveedor || 'contratista')}</td><td></td><td class="n">${f.ha ? numAR(f.ha, 1) + ' ha' : ''}</td><td class="n">${o.costoLabores && f.ha ? `${M}${numAR(o.costoLabores / f.ha, 2)}/ha` : ''}</td><td class="n ${o.costoLabores ? '' : 'sub'}">${o.costoLabores ? $(o.costoLabores) : (o.esPropia ? '—' : 'sin precio (falta la factura)')}</td></tr>
             <tr class="subtotal"><td></td><td colspan="4">Total ${esc(o.tipo)} ${fd(o.fecha)}</td><td class="n">${$(o.costoTotal)}</td></tr>`).join('') || '<tr><td colspan="6" class="sub">Sin órdenes</td></tr>'}
           ${f.detalleArriendo.map(a => `<tr class="orden"><td>${fd(a.fecha)}</td><td>Alquiler (${numAR(f.pctAlquiler * 100)}% del año al ${esc(f.cultivo || 'cultivo')})</td><td></td><td></td><td class="n sub">total ${$(a.montoTotal)}</td><td class="n b">${$(a.montoProrrateado)}</td></tr>`).join('')}
           ${f.costoGastos ? `<tr class="orden"><td></td><td>Gastos del campo (prorrateados por ha)</td><td></td><td></td><td></td><td class="n b">${$(f.costoGastos)}</td></tr>` : ''}
@@ -6881,7 +6881,7 @@ function TabRentabilidad({ campos, campanas, campanaActiva, ordenes, cosechas, v
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 12px', background: S.bg }}>
                         <div>
                           <span style={{ fontWeight: 700, fontSize: 13 }}>{o.tipo}</span>
-                          <span style={{ color: S.muted, fontSize: 12, marginLeft: 8 }}>{o.fecha ? new Date(o.fecha + 'T12:00:00').toLocaleDateString('es-AR') : '—'}{o.proveedor ? ` · ${o.proveedor}` : ''}</span>
+                          <span style={{ color: S.muted, fontSize: 12, marginLeft: 8 }}>{o.fecha ? new Date(o.fecha + 'T12:00:00').toLocaleDateString('es-AR') : '—'}</span>
                           {/* Trabajo propio (maquinaria de Servicios): no hay pago, es un canje
                               interno valorizado — nunca "pendiente de pago" */}
                           {o.esPropia
@@ -6903,7 +6903,10 @@ function TabRentabilidad({ campos, campanas, campanaActiva, ordenes, cosechas, v
                             </tr>
                           ))}
                           <tr style={{ borderTop: `1px solid ${S.border}` }}>
-                            <td style={{ padding: '5px 12px', fontWeight: 600 }} colSpan={4}>{o.esPropia ? 'Labor (trabajo propio)' : `Labor${o.proveedor ? ' ' + o.proveedor : ''}`}</td>
+                            <td style={{ padding: '5px 12px', fontWeight: 600 }}>Labor — {o.esPropia ? 'trabajo propio' : (o.proveedor || 'contratista')}</td>
+                            <td></td>
+                            <td style={{ padding: '5px 12px', textAlign: 'right', fontFamily: 'monospace' }}>{f.ha ? `${numAR(f.ha, 1)} ha` : ''}</td>
+                            <td style={{ padding: '5px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>{o.costoLabores && f.ha ? `${M}${numAR(o.costoLabores / f.ha, 2)}/ha` : ''}</td>
                             <td style={{ padding: '5px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: o.costoLabores ? S.text : S.amber }}>
                               {o.costoLabores ? `${M}${numAR(o.costoLabores)}` : (o.esPropia ? '—' : 'sin precio (falta la factura)')}
                             </td>
