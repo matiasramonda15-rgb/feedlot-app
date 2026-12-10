@@ -6888,26 +6888,32 @@ function TabRentabilidad({ campos, campanas, campanaActiva, ordenes, cosechas, v
                             ? <span style={{ color: o.sinPrecio ? S.amber : S.muted, fontWeight: 600, fontSize: 11, marginLeft: 8 }}>🔧 trabajo propio{o.sinPrecio ? ' · sin precio' : ''}</span>
                             : o.estadoPago === 'pendiente' && <span style={{ color: S.amber, fontWeight: 600, fontSize: 11, marginLeft: 8 }}>⏳ pendiente de pago</span>}
                         </div>
-                        <div style={{ textAlign: 'right', fontSize: 13 }}>
-                          <strong style={{ fontFamily: 'monospace' }}>{M}{numAR(o.costoTotal)}</strong>
-                          <div style={{ fontSize: 10, color: S.muted }}>labor {M}{numAR(o.costoLabores)} + insumos {M}{numAR(o.costoInsumos)}</div>
-                        </div>
                       </div>
-                      {o.insumos.length > 0 && (
-                        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
-                          <tbody>
-                            {o.insumos.map((d, di) => (
-                              <tr key={di} style={{ borderTop: `1px solid ${S.border}` }}>
-                                <td style={{ padding: '5px 12px', fontWeight: 600 }}>{d.nombre}</td>
-                                <td style={{ padding: '5px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>{d.cantHa ? `${numAR(d.cantHa, 2)} ${d.unidad}/ha` : ''}</td>
-                                <td style={{ padding: '5px 12px', textAlign: 'right', fontFamily: 'monospace' }}>{numAR(d.cantTotal, 2)} {d.unidad}</td>
-                                <td style={{ padding: '5px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>{d.precio ? `${M}${numAR(d.precio, 2)}` : <span style={{ color: S.amber }}>sin precio ref.</span>}</td>
-                                <td style={{ padding: '5px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600 }}>{M}{numAR(d.subtotal)}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      )}
+                      {/* Igual que el PDF: productos, la labor en su propio renglón y el total al pie */}
+                      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11, tableLayout: 'fixed' }}>
+                        <colgroup><col style={{ width: '36%' }} /><col style={{ width: '16%' }} /><col style={{ width: '16%' }} /><col style={{ width: '16%' }} /><col style={{ width: '16%' }} /></colgroup>
+                        <tbody>
+                          {o.insumos.map((d, di) => (
+                            <tr key={di} style={{ borderTop: `1px solid ${S.border}` }}>
+                              <td style={{ padding: '5px 12px', fontWeight: 600 }}>{d.nombre}</td>
+                              <td style={{ padding: '5px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>{d.cantHa ? `${numAR(d.cantHa, 2)} ${d.unidad}/ha` : ''}</td>
+                              <td style={{ padding: '5px 12px', textAlign: 'right', fontFamily: 'monospace' }}>{numAR(d.cantTotal, 2)} {d.unidad}</td>
+                              <td style={{ padding: '5px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>{d.precio ? `${M}${numAR(d.precio, 2)}` : <span style={{ color: S.amber }}>sin precio ref.</span>}</td>
+                              <td style={{ padding: '5px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600 }}>{M}{numAR(d.subtotal)}</td>
+                            </tr>
+                          ))}
+                          <tr style={{ borderTop: `1px solid ${S.border}` }}>
+                            <td style={{ padding: '5px 12px', fontWeight: 600 }} colSpan={4}>{o.esPropia ? 'Labor (trabajo propio)' : `Labor${o.proveedor ? ' ' + o.proveedor : ''}`}</td>
+                            <td style={{ padding: '5px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: o.costoLabores ? S.text : S.amber }}>
+                              {o.costoLabores ? `${M}${numAR(o.costoLabores)}` : (o.esPropia ? '—' : 'sin precio (falta la factura)')}
+                            </td>
+                          </tr>
+                          <tr style={{ borderTop: `2px solid ${S.text}`, background: S.bg }}>
+                            <td style={{ padding: '6px 12px', fontWeight: 700, fontSize: 12 }} colSpan={4}>Total {o.tipo} {o.fecha ? new Date(o.fecha + 'T12:00:00').toLocaleDateString('es-AR') : ''}</td>
+                            <td style={{ padding: '6px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, fontSize: 12 }}>{M}{numAR(o.costoTotal)}</td>
+                          </tr>
+                        </tbody>
+                      </table>
                     </div>
                   ))
                 }
