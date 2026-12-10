@@ -935,7 +935,7 @@ export default function Servicios({ usuario, mobile, nav }) {
     // tocaba, y quedaban desincronizados si se corregía solo desde acá.
     const servicioActual = servicios.find(s => s.id === editandoId)
     if (servicioActual?.orden_trabajo_id) {
-      const { error: errOrden } = await supabase.from('ordenes_trabajo').update({ costo_ha: precioHaNum, costo_total: totalNum }).eq('id', servicioActual.orden_trabajo_id)
+      const { error: errOrden } = await supabase.from('ordenes_trabajo').update({ costo_ha: precioHaNum, costo_total: totalNum, ...(totalNum > 0 ? { estado_pago: 'pagado' } : {}) }).eq('id', servicioActual.orden_trabajo_id)
       if (errOrden) alert('El servicio se guardó, pero no se pudo actualizar el precio en la orden de Agricultura: ' + errOrden.message)
       // Fecha y hectáreas: también a la orden y (si es siembra) a la campaña
       const { error: errSync } = await sincronizarOrdenConServicio(supabase, servicioActual.orden_trabajo_id, { fecha: formEdit.fecha, hectareas: formEdit.hectareas })
@@ -2246,7 +2246,7 @@ export default function Servicios({ usuario, mobile, nav }) {
                               // (Si es un trabajo propio, no hay nada que cobrar: queda saldado.)
                               const { error: e1 } = await supabase.from('servicios_terceros').update({ total: monto, precio_ha: precioHa, ...(esServicioInterno(s) ? { estado_pago: 'pagado' } : {}) }).eq('id', s.id)
                               if (e1) { alert('Error al actualizar el servicio: ' + e1.message); return }
-                              const { error: e2 } = await supabase.from('ordenes_trabajo').update({ costo_total: monto, costo_ha: precioHa }).eq('id', s.orden_trabajo_id)
+                              const { error: e2 } = await supabase.from('ordenes_trabajo').update({ costo_total: monto, costo_ha: precioHa, ...(monto > 0 ? { estado_pago: 'pagado' } : {}) }).eq('id', s.orden_trabajo_id)
                               if (e2) alert('El servicio se actualizó, pero no se pudo actualizar la orden en Agricultura: ' + e2.message)
                               await cargar()
                             }} style={{ padding: '3px 8px', fontSize: 11, background: S.amberLight, border: `1px solid ${S.amber}`, color: S.amber, borderRadius: 4, cursor: 'pointer', fontWeight: 600 }}>

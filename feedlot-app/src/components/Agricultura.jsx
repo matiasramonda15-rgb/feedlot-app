@@ -6556,7 +6556,7 @@ function TabRentabilidad({ campos, campanas, campanaActiva, ordenes, cosechas, v
       costoLabores += costoLaboresOrden
       const totalInsumosOrden = insumosOrden.reduce((s, i) => s + i.subtotal, 0)
       detalleOrdenes.push({
-        id: o.id, tipo: o.tipo, fecha: o.fecha, proveedor: o.proveedor, estadoPago: o.estado_pago,
+        id: o.id, tipo: o.tipo, fecha: o.fecha, proveedor: o.proveedor, estadoPago: o.estado_pago, esPropia: !!o.es_propia, sinPrecio: !(parseFloat(o.costo_total) > 0),
         costoLabores: costoLaboresOrden, costoInsumos: totalInsumosOrden,
         costoTotal: costoLaboresOrden + totalInsumosOrden, insumos: insumosOrden,
       })
@@ -6774,7 +6774,11 @@ function TabRentabilidad({ campos, campanas, campanaActiva, ordenes, cosechas, v
                         <div>
                           <span style={{ fontWeight: 700, fontSize: 13 }}>{o.tipo}</span>
                           <span style={{ color: S.muted, fontSize: 12, marginLeft: 8 }}>{o.fecha ? new Date(o.fecha + 'T12:00:00').toLocaleDateString('es-AR') : '—'}{o.proveedor ? ` · ${o.proveedor}` : ''}</span>
-                          {o.estadoPago === 'pendiente' && <span style={{ color: S.amber, fontWeight: 600, fontSize: 11, marginLeft: 8 }}>⏳ pendiente de pago</span>}
+                          {/* Trabajo propio (maquinaria de Servicios): no hay pago, es un canje
+                              interno valorizado — nunca "pendiente de pago" */}
+                          {o.esPropia
+                            ? <span style={{ color: o.sinPrecio ? S.amber : S.muted, fontWeight: 600, fontSize: 11, marginLeft: 8 }}>🔧 trabajo propio{o.sinPrecio ? ' · sin precio' : ''}</span>
+                            : o.estadoPago === 'pendiente' && <span style={{ color: S.amber, fontWeight: 600, fontSize: 11, marginLeft: 8 }}>⏳ pendiente de pago</span>}
                         </div>
                         <div style={{ textAlign: 'right', fontSize: 13 }}>
                           <strong style={{ fontFamily: 'monospace' }}>{M}{numAR(o.costoTotal)}</strong>
