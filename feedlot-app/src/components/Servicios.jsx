@@ -3,7 +3,7 @@ import { supabase } from '../supabase'
 import { hoyLocal, fechaLocal } from '../shared/dateUtils'
 import { registrarServicioTercero, sincronizarOrdenConServicio } from '../shared/serviciosLogic'
 import { PAGO_INIT, ListaPagos } from './PagoFormulario'
-import { generarReciboDeCobro } from '../shared/reciboLogic'
+import { generarReciboDeCobro, generarReciboDobleHTML, siguienteNumeroRecibo } from '../shared/reciboLogic'
 import SelectBuscable from './SelectBuscable'
 import { useBorrador } from '../shared/useBorrador'
 import { confirmarSiHayOrdenParecida, TIPO_ORDEN_DE_LABOR } from '../shared/ordenesDuplicadas'
@@ -2811,6 +2811,29 @@ export default function Servicios({ usuario, mobile, nav }) {
                     </div>
                     <div style={{ display: 'flex', gap: 8 }}>
                       <button onClick={async () => {
+                        // Control: lo que se paga tiene que coincidir con la
+                        // liquidación (un dígito de más al tipear pasa a la caja)
+                        const totalPagos = formPagoMO.pagos.reduce((a, p) => a + (parseFloat(p.monto) || 0), 0)
+                        if (!totalPagos) { alert('Cargá el monto de la forma de pago'); return }
+                        if (Math.abs(totalPagos - totalPagoMO) > 1 && !confirm(`Los pagos suman $${Math.round(totalPagos).toLocaleString('es-AR')} y la liquidación da $${Math.round(totalPagoMO).toLocaleString('es-AR')}.\n\n¿Confirmar el pago igual?`)) return
+                        // Datos del recibo, tomados ANTES de limpiar la selección
+                        const empleadoRecibo = empleadoSeleccionado
+                        const trabajosRecibo = seleccionadasMO.map(id => {
+                          const s = servicios.find(x => x.id === id)
+                          const mo = (manoObra[id] || []).find(m => m.trabajador === empleadoSeleccionado)
+                          const cfg = configMO.find(c => s?.labor === 'Cosecha' ? ['Maquinista','Tolvero','Ayudante'].includes(c.rol) : ['Sembrador 1','Sembrador 2','Sembrador 3'].includes(c.rol))
+                          const pctDefault = mo?.porcentaje || (s?.tipo_servicio === 'propio' ? (cfg?.pct_propio || 0) : (cfg?.pct_tercero || 0))
+                          const pct = pctPagoMO[id] !== undefined ? pctPagoMO[id] : pctDefault
+                          const monto = s?.precio_ha && s?.hectareas && pct ? Math.round(s.precio_ha * s.hectareas * pct / 100) : 0
+                          const fecha = s?.fecha ? new Date(s.fecha + 'T12:00:00').toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }) : ''
+                          return [`${fecha} · ${s?.campo || '—'}${s?.nro_lote ? ' ' + s.nro_lote : ''} · ${s?.labor || ''} ${s?.cultivo || ''} (${s?.hectareas || 0} ha)`, `$${monto.toLocaleString('es-AR')}`]
+                        })
+                        const pagosRecibo = formPagoMO.pagos.filter(p => parseFloat(p.monto) > 0)
+                        const fechaRecibo = formPagoMO.fecha
+                        // La ventana se abre YA (en el clic); si se abre después
+                        // de guardar, el navegador la bloquea y "desaparece"
+                        const win = window.open('', '_blank')
+                        if (win) win.document.write('<p style="font-family:sans-serif;padding:2rem">Registrando el pago…</p>')
                         setGuardandoPagoMO(true)
                         try {
                           const desc = `Mano de obra — ${empleadoSeleccionado} · ${seleccionadasMO.length} trabajo${seleccionadasMO.length > 1 ? 's' : ''}`
@@ -2860,6 +2883,33 @@ export default function Servicios({ usuario, mobile, nav }) {
                               if (ei) { alert('Error al crear registro: ' + ei.message); return }
                             }
                           }
+                          // Recibo de pago (dos copias: empleado y empresa)
+                          if (win) {
+                            const numero = await siguienteNumeroRecibo(supabase)
+                            const fechaLarga = new Date(fechaRecibo + 'T12:00:00').toLocaleDateString('es-AR', { day: 'numeric', month: 'long', year: 'numeric' })
+                            const medio = p => p.tipo === 'e-cheq' ? 'E-cheq' : p.tipo === 'cheque' ? 'Cheque' : p.tipo === 'efectivo' ? 'Efectivo' : p.tipo === 'transferencia' ? 'Transferencia' : p.tipo === 'canje' ? 'Canje' : (p.tipo || 'Pago')
+                            win.document.open()
+                            win.document.write(generarReciboDobleHTML({
+                              titulo: 'Recibo de Pago — Mano de obra',
+                              numero: numero ? String(numero).padStart(6, '0') : '',
+                              fecha: fechaLarga,
+                              filas: [
+                                ['Empleado', empleadoRecibo],
+                                ['Fecha de pago', fechaLarga],
+                                ...trabajosRecibo,
+                                ...pagosRecibo.map((p, i, arr) => [arr.length > 1 ? `Forma de pago ${i + 1}` : 'Forma de pago', `${medio(p)} $${(parseFloat(p.monto) || 0).toLocaleString('es-AR')} — ${p.es_paralelo ? 'Caja 2' : 'Caja 1'}`]),
+                              ],
+                              montoLabel: 'TOTAL ABONADO',
+                              monto: `$${pagosRecibo.reduce((a, p) => a + (parseFloat(p.monto) || 0), 0).toLocaleString('es-AR')}`,
+                              colorMonto: '#1E5C2E',
+                              firmaIzq: 'Firma empleado',
+                              firmaDer: 'Firma empleador',
+                              etiquetaCopia1: 'Copia — ' + empleadoRecibo,
+                              etiquetaCopia2: 'Copia — Ramonda Hnos S.A.',
+                            }))
+                            win.document.close()
+                            win.reciboListo = true
+                          }
                           setSeleccionadasMO([])
                           setShowPagoMO(false)
                           setPctPagoMO({})
@@ -2868,6 +2918,8 @@ export default function Servicios({ usuario, mobile, nav }) {
                         } catch(e) {
                           alert('Error: ' + e.message)
                         } finally {
+                          // Si el pago falló, no queda la ventana del recibo colgada
+                          if (win && !win.reciboListo) win.close()
                           setGuardandoPagoMO(false)
                         }
                       }} disabled={guardandoPagoMO}
