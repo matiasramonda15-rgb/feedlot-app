@@ -21,6 +21,17 @@ function Loader() {
 // Sirve tanto para el formato { tipo, subtipo_cheque, cheque_propio, cheque_tercero_ids }
 // (pagos_detalle jsonb) como para el formato de columnas sueltas
 // { forma_pago, numero_cheque, banco, subtipo_cheque } (tablas pagos_compras/pagos_ventas).
+// Cheque propio: la fecha en que se debita (la que se carga como
+// vencimiento al emitirlo). Va en la columna "Fecha vto." del pago y en su
+// descripción, así el resumen muestra cuándo sale la plata de cada cheque.
+const vtoChequePropio = p => (p && (p.subtipo_cheque === 'propio' || p.cheque_propio) && p.cheque_propio?.fecha_vencimiento) || null
+const fechaDMA = f => f ? new Date(f + 'T12:00:00').toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', year: 'numeric' }) : ''
+// Vencimiento anotado en las observaciones de una compra ("Vence 15/01/2027")
+function venceDeObs(obs) {
+  const m = /vence\s+(\d{2})\/(\d{2})\/(\d{4})/i.exec(obs || '')
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : null
+}
+
 function descMedioPago(p) {
   if (!p) return ''
   if (p.tipo === 'canje' || p.forma_pago === 'canje') return `Canje${p.canje_detalle ? ': ' + p.canje_detalle : ''}`
@@ -28,7 +39,8 @@ function descMedioPago(p) {
   if (sub === 'propio') {
     const numero = p.cheque_propio?.numero || p.numero_cheque
     const banco = p.cheque_propio?.banco || p.banco
-    return `Cheque propio${numero ? ' #' + numero : ''}${banco ? ' (' + banco + ')' : ''}`
+    const vto = vtoChequePropio(p)
+    return `Cheque propio${numero ? ' #' + numero : ''}${banco ? ' (' + banco + ')' : ''}${vto ? ' · vto ' + fechaDMA(vto) : ''}`
   }
   if (sub === 'tercero') {
     const cant = p.cheque_tercero_ids?.length || p.cheque_tercero_detalle?.length || 0
@@ -1310,7 +1322,7 @@ export default function Contactos({ usuario }) {
             if (ci.total > 0) {
               empujar({
                 fecha: ci.fecha || ci.creado_en?.split('T')[0],
-                fechaVto: null, tipo: esParaleloCi ? 'PAR' : (ci.insumo_tipo === 'agro' ? 'AGRO' : 'INSUMO'), nro: ci.id,
+                fechaVto: ci.estado_pago !== 'pagado' ? venceDeObs(ci.observaciones) : null, tipo: esParaleloCi ? 'PAR' : (ci.insumo_tipo === 'agro' ? 'AGRO' : 'INSUMO'), nro: ci.id,
                 // Kilos (o unidades) y precio de lo entregado; si se pagó una
                 // parte en canje, también se aclara
                 descripcion: descCompraInsumo(ci),
@@ -1323,8 +1335,8 @@ export default function Contactos({ usuario }) {
             // encima cancelaría ese débito sin sentido (no hubo plata real de por medio).
             ;(ci.pagos_detalle || []).filter(p => p.tipo !== 'canje' && parseFloat(p.monto) > 0).forEach((p, pi) => {
               empujar({
-                fecha: p.fecha, fechaVto: null, tipo: 'PAGO', nro: `${ci.id}-${pi}`,
-                descripcion: `Pago ${ci.insumo_nombre || 'insumo'} · ${p.forma_pago || ''}`,
+                fecha: p.fecha, fechaVto: vtoChequePropio(p), tipo: 'PAGO', nro: `${ci.id}-${pi}`,
+                descripcion: `Pago ${ci.insumo_nombre || 'insumo'} · ${descMedioPago(p) || p.forma_pago || ''}`,
                 credito: p.monto, debito: 0, esPago: true,
               })
             })
@@ -1353,8 +1365,8 @@ export default function Contactos({ usuario }) {
             }
             pagosEnEstaCaja.forEach((p, pi) => {
               empujar({
-                fecha: g.fecha, fechaVto: null, tipo: 'PAGO', nro: `gg${g.id}-${pi}`,
-                descripcion: `Pago ${g.descripcion || g.categoria || 'gasto'} · ${p.tipo || ''}`,
+                fecha: p.fecha || g.fecha, fechaVto: vtoChequePropio(p), tipo: 'PAGO', nro: `gg${g.id}-${pi}`,
+                descripcion: `Pago ${g.descripcion || g.categoria || 'gasto'} · ${descMedioPago(p) || p.tipo || ''}`,
                 credito: parseFloat(p.monto) || 0, debito: 0, esPago: true,
               })
             })
@@ -1375,8 +1387,8 @@ export default function Contactos({ usuario }) {
             }
             ;(ot.pagos_detalle || []).filter(p => p.tipo !== 'canje' && parseFloat(p.monto) > 0).forEach((p, pi) => {
               empujar({
-                fecha: ot.fecha, fechaVto: null, tipo: 'PAGO', nro: `ot${ot.id}-${pi}`,
-                descripcion: `Pago ${ot.tipo || 'orden'} · ${p.tipo || ''}`,
+                fecha: p.fecha || ot.fecha, fechaVto: vtoChequePropio(p), tipo: 'PAGO', nro: `ot${ot.id}-${pi}`,
+                descripcion: `Pago ${ot.tipo || 'orden'} · ${descMedioPago(p) || p.tipo || ''}`,
                 credito: parseFloat(p.monto) || 0, debito: 0, esPago: true,
               })
             })
@@ -1450,7 +1462,7 @@ export default function Contactos({ usuario }) {
             ;(v.pagos_detalle || []).filter(p => p.tipo !== 'canje' && parseFloat(p.monto) > 0).forEach((p, pi) => {
               const esPagoParalelo = p.es_paralelo || false
               if (esParalela !== esPagoParalelo) return
-              empujar({ fecha: v.pagado_en || v.fecha_vencimiento, fechaVto: null, tipo: 'PAGO', nro: `va${v.id}-${pi}`, descripcion: `Pago arriendo · ${p.tipo || ''}`, credito: parseFloat(p.monto) || 0, debito: 0, esPago: true })
+              empujar({ fecha: v.pagado_en || v.fecha_vencimiento, fechaVto: vtoChequePropio(p), tipo: 'PAGO', nro: `va${v.id}-${pi}`, descripcion: `Pago arriendo · ${descMedioPago(p) || p.tipo || ''}`, credito: parseFloat(p.monto) || 0, debito: 0, esPago: true })
             })
           })
 

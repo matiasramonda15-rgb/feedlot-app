@@ -21,8 +21,14 @@ import { cuotasPendientesLote } from '../shared/cuotasLote'
 //    aparte, en el Resumen.
 //  · Lo "General" (gastos y sueldos de toda la empresa) se reparte en tercios
 //    entre las tres actividades, igual que en Reportes.
-//  · Igual que la caja: un cheque cuenta el día que se recibe/entrega. Abajo
-//    del saldo se muestra cuánto de ese saldo son cheques todavía no cobrados.
+//  · Cheques propios (cheque o e-cheq emitido): la plata sale el día que se
+//    DEBITA (su fecha de pago), no el día que se entregó. Un cheque a 30/60/90
+//    aparece en esos meses. Los cheques de terceros cuentan el día que se
+//    reciben/entregan; abajo del saldo se ve cuántos hay en cartera.
+//  · Canjes (grano o servicios que cancelan una deuda sin pasar por la caja):
+//    se muestran en los dos lados, como venta y como compra, para que se vea
+//    todo lo vendido y todo lo comprado. Como entran y salen por lo mismo, no
+//    cambian el saldo.
 // ─────────────────────────────────────────────────────────────────────────────
 
 const S = {
@@ -71,6 +77,8 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
 const sumarDias = (f, d) => { const x = new Date(f + 'T12:00:00'); x.setDate(x.getDate() + d); return iso(x) }
 const finDeMes = mk => { const [y, m] = mk.split('-').map(Number); return iso(new Date(y, m, 0)) }
 const num = v => parseFloat(v) || 0
+// Vencimiento anotado en las observaciones ("Vence 15/01/2027")
+const venceDeObs = obs => { const m = /vence\s+(\d{2})\/(\d{2})\/(\d{4})/i.exec(obs || ''); return m ? `${m[3]}-${m[2]}-${m[1]}` : null }
 const sumaPagos = arr => (Array.isArray(arr) ? arr : []).reduce((t, p) => t + num(p?.monto), 0)
 const fmtF = f => f ? new Date(f + 'T12:00:00').toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }) : '—'
 const $ = n => (n < 0 ? '−$' : '$') + Math.abs(Math.round(n)).toLocaleString('es-AR')
@@ -136,7 +144,7 @@ async function cargarPendientes() {
     supabase.from('servicios_terceros').select('*'),
     supabase.from('ventas_granos').select('*'),
     supabase.from('ventas_activos').select('*').neq('estado_cobro', 'cobrado'),
-    supabase.from('compras_insumos').select('id, fecha, total, proveedor, insumo_tipo, insumo_nombre, canje_usd, contrato_id, cotizacion_dolar, pagos_detalle, es_prueba').in('estado_pago', ['pendiente', 'parcial']).eq('marcado_resuelto', false),
+    supabase.from('compras_insumos').select('id, fecha, total, proveedor, insumo_tipo, insumo_nombre, canje_usd, contrato_id, cotizacion_dolar, pagos_detalle, es_prueba, observaciones').in('estado_pago', ['pendiente', 'parcial']).eq('marcado_resuelto', false),
     supabase.from('gastos_generales').select('id, fecha, fecha_vencimiento, monto, proveedor, categoria, actividad, pagos_detalle').eq('estado_pago', 'pendiente').eq('marcado_resuelto', false),
     supabase.from('pagos_creditos').select('id, fecha, monto, monto_usd, nro_cuota, creditos(entidad, descripcion, es_dolares)').eq('estado', 'pendiente').eq('marcado_resuelto', false),
     supabase.from('fletes').select('id, fecha, monto, transportista, pagos_detalle').eq('estado_pago', 'pendiente').eq('marcado_resuelto', false),
@@ -150,6 +158,7 @@ async function cargarPendientes() {
   ])
   const dolar = num(cfg?.valor)
   const p = []
+  const canjes = []
   const add = (act, tipo, grupo, detalle, fecha, monto, nota) => { if (monto > 1000 && fecha) p.push({ act, tipo, grupo, detalle: (detalle || 'Sin detalle').trim(), fecha, monto, nota }) }
 
   // ── Hacienda: igual que la Gestión Comercial (por grupo de venta) ──
@@ -183,8 +192,22 @@ async function cargarPendientes() {
 
   // ── Granos vendidos a terceros sin cobrar ──
   ;(vg || []).filter(v => !/ramonda hnos/i.test(v.comprador || '') && !/traspaso interno/i.test(v.observaciones || '')).forEach(v => {
-    add('Agricultura', 'ingreso', 'Venta de granos', v.comprador, v.fecha, num(v.total) - sumaPagos(v.pagos_detalle), `${v.comprador || ''} · ${v.cultivo || 'grano'}`)
+    add('Agricultura', 'ingreso', 'Venta de granos', v.comprador, venceDeObs(v.observaciones) || v.fecha, num(v.total) - sumaPagos(v.pagos_detalle), `${v.comprador || ''} · ${v.cultivo || 'grano'}${v.kg ? ` · ${Math.round(num(v.kg)).toLocaleString('es-AR')} kg` : ''}`)
   })
+
+  // ── Canjes ya hechos (grano o servicios que cancelaron una deuda) ──
+  // No pasan por la caja, pero se muestran como venta y como compra el día
+  // del canje, para que se vea todo lo vendido y lo que se pagó con eso.
+  const canjeDe = (arr, act, grupo, quien, fechaBase, nota) => (arr || []).filter(x => x?.tipo === 'canje' && num(x.monto) > 0).forEach(x => {
+    const f = x.fecha || fechaBase
+    const prov = (x.canje_detalle || '').match(/Galeazzi|GPV/i) ? 'Galeazzi SA' : quien
+    canjes.push({ act, tipo: 'ingreso', grupo, detalle: quien, fecha: f, monto: num(x.monto), nota: `${nota} · canje (sin caja)` })
+    canjes.push({ act: 'Agricultura', tipo: 'egreso', grupo: 'Compra de insumos', detalle: `${prov} (canje)`, fecha: f, monto: num(x.monto), nota: `${nota} · pagado en canje: ${x.canje_detalle || ''}` })
+  })
+  ;(vg || []).filter(v => !/ramonda hnos/i.test(v.comprador || '') && !/traspaso interno/i.test(v.observaciones || ''))
+    .forEach(v => canjeDe(v.pagos_detalle, 'Agricultura', 'Venta de granos', v.comprador, v.fecha, `${v.comprador || ''} · ${v.cultivo || 'grano'}`))
+  ;(sv || []).filter(s => !s.es_prueba && !/ramonda hnos/i.test(s.cliente || ''))
+    .forEach(s => canjeDe(s.pagos_detalle, 'Servicios', 'Servicios a terceros', s.cliente, s.fecha, `${s.cliente || ''} · ${s.labor || 'servicio'}`))
 
   // ── Activos vendidos sin cobrar (no es resultado) ──
   ;(va || []).forEach(a => add('Inversiones', 'ingreso', 'Venta de activos', a.activo_nombre, a.fecha, num(a.monto) - sumaPagos(a.pagos_detalle), `${a.activo_nombre || ''} · ${a.comprador || ''}`))
@@ -218,9 +241,22 @@ async function cargarPendientes() {
     })
   })
 
-  // ── Compras de insumos sin pagar (las de canje se pagan con grano, no con plata) ──
-  ;(ci || []).filter(c => !c.es_prueba && !idsCredito.has(c.id) && !(num(c.canje_usd) > 0) && !idsContratoAb.has(c.contrato_id)).forEach(c => {
-    add(c.insumo_tipo === 'agro' ? 'Agricultura' : 'Feedlot', 'egreso', 'Compra de insumos', c.proveedor, c.fecha, num(c.total) - sumaPagos(c.pagos_detalle), `${c.proveedor || ''} · ${c.insumo_nombre || ''}`)
+  // ── Compras de insumos sin pagar ──
+  // Todas, también las que se van a cancelar con grano o con servicios (ej.
+  // Galeazzi): lo que se cobre de ese grano/servicio está del lado de los
+  // ingresos, así el neto es lo que de verdad queda. Las facturadas en dólares
+  // van al dólar de hoy, en la fecha de vencimiento anotada ("Vence dd/mm/aaaa").
+  ;(ci || []).filter(c => !c.es_prueba && !idsCredito.has(c.id) && !idsContratoAb.has(c.contrato_id)).forEach(c => {
+    const pagado = sumaPagos(c.pagos_detalle)
+    const usd = num(c.canje_usd)
+    let monto = num(c.total) - pagado, nota = `${c.proveedor || ''} · ${(c.insumo_nombre || '').trim()}`
+    if (usd > 0 && dolar) {
+      const cot = num(c.cotizacion_dolar) || dolar
+      const usdPend = usd - pagado / cot
+      monto = usdPend * dolar
+      nota += ` · US$${Math.round(usdPend).toLocaleString('es-AR')} al dólar de hoy`
+    }
+    add(c.insumo_tipo === 'agro' ? 'Agricultura' : 'Feedlot', 'egreso', 'Compra de insumos', c.proveedor, venceDeObs(c.observaciones) || c.fecha, monto, nota)
   })
 
   // ── Gastos generales sin pagar ──
@@ -260,7 +296,7 @@ async function cargarPendientes() {
       cuotas.forEach((q, i) => add('Feedlot', 'egreso', 'Compra de hacienda', l.procedencia, q.fecha, q.monto, `${l.procedencia || ''} · ${l.codigo || ''}${cuotas.length > 1 ? ` · cuota ${i + 1} de ${cuotas.length}` : ''}`))
     })
   }
-  return p
+  return { pendientes: p, canjes }
 }
 
 // Datos para estimar las ventas y compras de hacienda de los meses que vienen:
@@ -320,6 +356,7 @@ export default function Presupuesto() {
   const [error, setError] = useState(null)
   const [movs, setMovs] = useState([])
   const [pendientes, setPendientes] = useState([])
+  const [canjes, setCanjes] = useState([])
   const [cheques, setCheques] = useState([])
   const [lineas, setLineas] = useState([])
   const [filasExtra, setFilasExtra] = useState([])  // renglones agregados a mano todavía sin ningún valor
@@ -376,13 +413,14 @@ export default function Presupuesto() {
       const [m, p, { data: ch }, { data: li }, hac, chMov] = await Promise.all([
         traerTodo(() => supabase.from('v_caja_movimientos').select('caja, id, fecha, tipo, monto, descripcion, origen, actividad, inferido').order('fecha').order('id')),
         cargarPendientes(),
-        supabase.from('cheques').select('id, tipo, estado, monto, fecha_cobro, fecha_vencimiento, fecha_emision, creado_en, es_paralelo'),
+        supabase.from('cheques').select('id, tipo, estado, monto, numero, beneficiario, fecha_cobro, fecha_vencimiento, fecha_emision, creado_en, es_paralelo, caja_oficial_id, caja_paralela_id'),
         supabase.from('presupuesto_lineas').select('*').eq('es_proyeccion', true),
         cargarDatosHacienda(),
         traerTodo(() => supabase.from('v_cheques_movimientos').select('cheque_id, rol, fecha')),
       ])
       setMovs(m)
-      setPendientes(p)
+      setPendientes(p.pendientes)
+      setCanjes(p.canjes)
       // Para los meses pasados hace falta saber cuándo entró y cuándo salió
       // cada cheque: entra el día que se cobró la venta (o se cargó) y sale el
       // día que se entregó para pagar algo (o su fecha de cobro, si se depositó).
@@ -415,6 +453,16 @@ export default function Presupuesto() {
     const colReal = fecha => { const mk = fecha.slice(0, 7); return mk <= mkHoy ? `${mk}|r` : `${mk}|p` }
     const colProy = fecha => { const mk = fecha.slice(0, 7); return mk <= mkHoy ? `${mkHoy}|p` : `${mk}|p` }
 
+    // Cheques propios: el egreso de caja se corre al día que se debita
+    const chequePropioDe = {}
+    cheques.forEach(ch => {
+      if (ch.tipo !== 'emitido' || ['rechazado', 'anulado'].includes(ch.estado)) return
+      const fd = fechaCobroCheque(ch)
+      if (!fd) return
+      if (ch.caja_oficial_id) chequePropioDe[`O|${ch.caja_oficial_id}`] = { ...ch, _debita: fd }
+      if (ch.caja_paralela_id) chequePropioDe[`P|${ch.caja_paralela_id}`] = { ...ch, _debita: fd }
+    })
+
     // Real: movimientos de caja
     let saldoInicial = 0, saldoHoy = 0
     const saldoCaja = { O: 0, P: 0 }
@@ -422,14 +470,31 @@ export default function Presupuesto() {
       const signo = m.tipo === 'ingreso' ? 1 : -1
       const monto = num(m.monto)
       if (m.fecha <= hoyS) { saldoHoy += signo * monto; saldoCaja[m.caja] = (saldoCaja[m.caja] || 0) + signo * monto }
-      if (m.fecha < inicio) { saldoInicial += signo * monto; return }
-      const col = colReal(m.fecha)
+      const ch = m.tipo !== 'ingreso' ? chequePropioDe[`${m.caja}|${m.id}`] : null
+      const fecha = ch && ch._debita > m.fecha ? ch._debita : m.fecha
+      if (fecha < inicio) { saldoInicial += signo * monto; return }
+      const futuro = fecha > hoyS
+      const col = futuro ? colProy(fecha) : colReal(fecha)
       if (!colIds.has(col)) return
       const act = m.actividad || 'Sin clasificar'
       const grupo = NOMBRE_GRUPO[m.origen] || m.origen || 'Sin clasificar'
       const det = act === 'Ajuste' ? (m.caja === 'O' ? 'Caja 1' : 'Caja 2') : detalleDe(m.origen, m.descripcion)
       const f = fila(act, m.tipo === 'ingreso' ? 'ingreso' : 'egreso', grupo, det)
-      f.real[col] = (f.real[col] || 0) + monto
+      if (futuro) {
+        // Cheque entregado que todavía no se debitó: va como pendiente en su mes
+        f.auto[col] = (f.auto[col] || 0) + monto
+        if (!f.items[col]) f.items[col] = []
+        f.items[col].push(`Cheque propio #${ch.numero || 's/n'}${ch.beneficiario ? ' a ' + ch.beneficiario : ''} · entregado ${fmtF(m.fecha)} · debita ${fmtF(fecha)} · ${$(monto)}`)
+      } else f.real[col] = (f.real[col] || 0) + monto
+    })
+
+    // Canjes ya hechos: venta y compra el mismo día (no cambian el saldo)
+    canjes.forEach(x => {
+      if (x.fecha < inicio || x.fecha > hoyS) return
+      const col = colReal(x.fecha)
+      if (!colIds.has(col)) return
+      const f = fila(x.act, x.tipo, x.grupo, x.detalle)
+      f.real[col] = (f.real[col] || 0) + x.monto
     })
 
     // Proyectado: pendientes de cobro / pago (lo vencido va al resto de este mes)
@@ -499,7 +564,7 @@ export default function Presupuesto() {
     filasExtra.forEach(x => fila(x.act, x.tipo, x.grupo, x.detalle))
 
     return { filas: [...filas.values()], saldoInicial, saldoHoy, saldoCaja, inicio, stockProy }
-  }, [movs, pendientes, lineas, filasExtra, columnas, hoyS, mkHoy, hacienda])
+  }, [movs, pendientes, canjes, cheques, lineas, filasExtra, columnas, hoyS, mkHoy, hacienda])
 
   // ── Valor de una celda ──
   function celda(f, c) {
@@ -677,7 +742,7 @@ export default function Presupuesto() {
       if (ch.tipo !== 'emitido' || FINALES.includes(ch.estado)) return false
       const fc = fechaCobroCheque(ch)
       if (!fc) return false
-      return c.hoy ? sumarDias(fc, 30) >= hoyS : fc > fin
+      return fc > (c.hoy ? hoyS : fin)
     })
     return { cartera: cartera.reduce((s, x) => s + num(x.monto), 0), propios: propios.reduce((s, x) => s + num(x.monto), 0) }
   }
@@ -821,14 +886,14 @@ export default function Presupuesto() {
               {renderTotal('Total no resultado', c => NO_RESULTADO.reduce((s, b) => s + neto(filasDe(b.act), c), 0))}
 
               {renderTotal('Movimiento total del mes', c => balanceTotal(c))}
-              {renderTotal('Saldo total CON cheques (acumulado)', c => acumulados[c.id], { bg: S.accentLight, colorFijo: S.accent })}
+              {renderTotal('Saldo acumulado (con cheques de terceros)', c => acumulados[c.id], { bg: S.accentLight, colorFijo: S.accent })}
               {renderTotal('↳ cheques de terceros en cartera', c => chequesAl(c).cartera, { bg: S.surface, colorFijo: S.muted })}
-              {renderTotal('↳ cheques propios sin debitar', c => -chequesAl(c).propios, { bg: S.surface, colorFijo: S.muted })}
-              {renderTotal('Disponible SIN contar cheques', c => { const x = chequesAl(c); return acumulados[c.id] - x.cartera + x.propios }, { bg: S.accentLight, colorFijo: S.accent })}
+              {renderTotal('Disponible SIN cheques de terceros', c => acumulados[c.id] - chequesAl(c).cartera, { bg: S.accentLight, colorFijo: S.accent })}
+              {renderTotal('ℹ cheques propios entregados que debitan después (ya restados en su mes)', c => chequesAl(c).propios, { bg: S.surface, colorFijo: S.muted })}
             </tbody>
           </>)}
           <div style={{ fontSize: 11, color: S.hint, marginTop: 8, maxWidth: 900 }}>
-            El saldo de la columna "hasta hoy" es el saldo de las cajas hoy. Igual que en la caja, un cheque cuenta el día que se recibe o se entrega, así que el "Saldo total CON cheques" ya los incluye; las dos filas de abajo muestran cuánto de ese saldo son cheques todavía no cobrados/debitados, y el "Disponible SIN contar cheques" es lo que queda sacándolos. En los meses pasados, es cómo estaban los cheques el último día del mes. Las cuotas en dólares se proyectan al dólar de hoy. Las compras pagadas con canje de grano no se proyectan (no salen de caja).
+            Los cheques propios (cheque o e-cheq) se restan el día que se debitan, no el día que se entregan: por eso el saldo de "hasta hoy" puede ser mayor que el de la caja (la caja ya los restó). Los cheques de terceros cuentan el día que se reciben o se entregan; la fila "cheques de terceros en cartera" muestra cuánto del saldo son cheques todavía sin cobrar. Los canjes (grano o servicios que cancelan una deuda) se ven como venta y como compra el mismo día y no cambian el saldo; las compras en dólares pendientes y las cuotas en dólares se proyectan al dólar de hoy.
           </div>
         </>
       ) : (<>
