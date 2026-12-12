@@ -5,26 +5,52 @@ const num = v => { const n = parseFloat(v); return isNaN(n) ? 0 : n }
 // facturas_feria), se les descuenta lo ya pagado empezando por la más vieja,
 // y lo que queda de cada una cae en su fecha. Así una compra a 30-60-90 no
 // aparece entera en el mes de la primera cuota. Sin facturas: se usan los
-// días del plazo ("30-60" = mitad a 30 y mitad a 60 días del ingreso).
+// días del plazo ("30-60" = mitad a 30 y mitad a 60 días del ingreso). La
+// parte sin factura (monto_negro) también se reparte según el plazo.
+// Fechas de un plazo "30-60" / "30/60/90" contadas desde el ingreso
+function fechasPlazo(l) {
+  const dias = String(l.plazo_dias || '').split(/[-/,;\s]+/).map(d => parseInt(d)).filter(d => !isNaN(d) && d >= 0)
+  if (!l.fecha_ingreso || !dias.length) return []
+  return dias.map(d => {
+    const x = new Date(l.fecha_ingreso + 'T12:00:00'); x.setDate(x.getDate() + d)
+    return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`
+  })
+}
+
+// Monto repartido en cuotas iguales según el plazo (un solo plazo o sin plazo:
+// todo a la fecha de vencimiento cargada, o a la de ingreso).
+function cuotasPorPlazo(l, monto) {
+  const fechas = fechasPlazo(l)
+  if (fechas.length < 2) return [{ fecha: l.fecha_vencimiento_pago || fechas[0] || l.fecha_ingreso, monto }]
+  return fechas.map(fecha => ({ fecha, monto: monto / fechas.length }))
+}
+
+// Total de una compra de hacienda: lo facturado (facturas de feria, con sus
+// gastos) MÁS lo que se paga sin factura (monto_negro). Sin facturas, lo de
+// la gestión comercial (facturado + IVA + sin factura).
+export function totalCompraLote(l) {
+  const fact = (l.facturas_feria || []).reduce((s, f) => s + (num(f.total_factura_manual) || num(f.total_factura)), 0)
+  if (fact > 0) return fact + num(l.monto_negro)
+  const ivaCalc = l.monto_facturado != null ? Math.round(num(l.monto_facturado) * (num(l.iva_pct) || 10.5) / 100) : num(l.iva_monto)
+  const gc = (l.monto_facturado != null || l.monto_negro != null) ? num(l.monto_facturado) + ivaCalc + num(l.monto_negro) : 0
+  return gc || num(l.monto_total_con_iva)
+}
+
 export function cuotasPendientesLote(l, saldo, pagado) {
   const fuente = (Array.isArray(l.cuotas_pago) && l.cuotas_pago.length) ? l.cuotas_pago : (l.facturas_feria || [])
   const venc = fuente.flatMap(f => (f?.vencimientos || []).map(v => ({ fecha: v.fecha, monto: num(v.monto) })))
-    .filter(v => v.fecha && v.monto > 0).sort((a, b) => a.fecha.localeCompare(b.fecha))
-  // Sin facturas con vencimientos: si el plazo dice varias cuotas ("30-60",
-  // "30/60/90", "30,60"), el total se divide en partes iguales y cada una
-  // vence a esos días de la fecha de ingreso. Un solo plazo: la fecha de
-  // vencimiento cargada, como antes.
+    .filter(v => v.fecha && v.monto > 0)
   if (!venc.length) {
-    const dias = String(l.plazo_dias || '').split(/[-/,;\s]+/).map(d => parseInt(d)).filter(d => !isNaN(d) && d >= 0)
-    const base = l.fecha_ingreso
-    if (dias.length < 2 || !base) return [{ fecha: l.fecha_vencimiento_pago || l.fecha_ingreso, monto: saldo }]
-    const total = saldo + num(pagado)
-    dias.forEach(d => {
-      const x = new Date(base + 'T12:00:00'); x.setDate(x.getDate() + d)
-      venc.push({ fecha: `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`, monto: total / dias.length })
-    })
+    // Sin facturas con vencimientos: el total según el plazo ("30-60" =
+    // mitad a 30 y mitad a 60 días del ingreso). Cuando se carga la factura,
+    // mandan los vencimientos de la factura.
+    venc.push(...cuotasPorPlazo(l, saldo + num(pagado)))
+  } else if (num(l.monto_negro) > 0) {
+    // Con factura: la parte sin factura también se paga según el plazo
+    venc.push(...cuotasPorPlazo(l, num(l.monto_negro)))
   }
-  let resto = pagado
+  venc.sort((a, b) => (a.fecha || '').localeCompare(b.fecha || ''))
+  let resto = num(pagado)
   const quedan = []
   venc.forEach(v => {
     const usa = Math.min(resto, v.monto)
@@ -37,4 +63,3 @@ export function cuotasPendientesLote(l, saldo, pagado) {
   quedan[quedan.length - 1].monto += dif
   return quedan.filter(q => q.monto > 0.5)
 }
-

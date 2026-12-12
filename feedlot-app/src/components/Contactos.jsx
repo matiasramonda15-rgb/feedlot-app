@@ -687,7 +687,7 @@ export default function Contactos({ usuario }) {
     const pendienteVentas = totalVentas - cobradoVentas
     const totalComprasHacienda = data.lotes.reduce((s, l) => {
       const totalFacturasReal = (l.facturas_feria || []).reduce((ss, f) => ss + (parseFloat(f.total_factura_manual) || parseFloat(f.total_factura) || 0), 0)
-      if (totalFacturasReal > 0) return s + totalFacturasReal
+      if (totalFacturasReal > 0) return s + totalFacturasReal + (parseFloat(l.monto_negro) || 0)
       const montoFacturadoNum = parseFloat(l.monto_facturado)
       const montoNegroNum = parseFloat(l.monto_negro) || 0
       const ivaMontoCalc = !isNaN(montoFacturadoNum) ? Math.round(montoFacturadoNum * (parseFloat(l.iva_pct) || 10.5) / 100) : (parseFloat(l.iva_monto) || 0)

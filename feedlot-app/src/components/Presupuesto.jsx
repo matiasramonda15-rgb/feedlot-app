@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from 'react'
 import { supabase } from '../supabase'
 import { Loader } from './UI'
-import { cuotasPendientesLote } from '../shared/cuotasLote'
+import { cuotasPendientesLote, totalCompraLote } from '../shared/cuotasLote'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Presupuesto (flujo de fondos)
@@ -286,10 +286,7 @@ async function cargarPendientes() {
     const pag = {}
     pagosL.forEach(x => { pag[x.lote_id] = (pag[x.lote_id] || 0) + num(x.monto) })
     lotesPend.forEach(l => {
-      const totalFacturasReal = (l.facturas_feria || []).reduce((s, f) => s + (num(f.total_factura_manual) || f.total_factura || 0), 0)
-      const ivaMontoCalc = l.monto_facturado != null ? Math.round(l.monto_facturado * (l.iva_pct || 10.5) / 100) : (l.iva_monto || 0)
-      const totalGC = (l.monto_facturado != null || l.monto_negro != null) ? (l.monto_facturado || 0) + ivaMontoCalc + (l.monto_negro || 0) : null
-      const total = totalFacturasReal > 0 ? totalFacturasReal : (totalGC || num(l.monto_total_con_iva))
+      const total = totalCompraLote(l)
       const saldo = total - (pag[l.id] || 0)
       if (saldo <= 1000) return
       const cuotas = cuotasPendientesLote(l, saldo, pag[l.id] || 0)
