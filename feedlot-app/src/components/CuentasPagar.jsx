@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { supabase } from '../supabase'
 import { Loader } from './UI'
-import { cuotasPendientesLote } from '../shared/cuotasLote'
+import { cuotasPendientesLote, totalCompraLote } from '../shared/cuotasLote'
 
 const S = {
   bg: '#F7F5F0', surface: '#fff', border: '#E2DDD6',
@@ -107,10 +107,7 @@ export default function CuentasPagar({ usuario, setModulo }) {
     for (const l of (lo || [])) {
       const { data: pagosLote } = await supabase.from('pagos_compras').select('monto').eq('lote_id', l.id)
       const totalPagado = (pagosLote || []).reduce((s, p) => s + (p.monto || 0), 0)
-      const totalFacturasReal = (l.facturas_feria || []).reduce((s, f) => s + (parseFloat(f.total_factura_manual) || f.total_factura || 0), 0)
-      const ivaMontoCalc = l.monto_facturado != null ? Math.round(l.monto_facturado * (l.iva_pct || 10.5) / 100) : (l.iva_monto || 0)
-      const totalGC = (l.monto_facturado != null || l.monto_negro != null) ? (l.monto_facturado || 0) + ivaMontoCalc + (l.monto_negro || 0) : null
-      const total = totalFacturasReal > 0 ? totalFacturasReal : (totalGC || l.monto_total_con_iva || 0)
+      const total = totalCompraLote(l)
       const saldo = total - totalPagado
       if (saldo > 0.5) {
         // Fecha: la de la próxima cuota sin pagar (no la de ingreso, que la
