@@ -1280,7 +1280,19 @@ export default function Ingresos({ usuario, mobile, nav }) {
 
 // ── GESTIÓN COMERCIAL (componente separado) ──
 
-async function generarReciboCompra(lote, pagos, corrales) {
+// Abre la ventana del recibo en el mismo momento del clic. Si se abre después
+// de esperar a la base (número de recibo, guardar el pago, recargar…), el
+// navegador lo toma como una ventana emergente no pedida y la bloquea sin
+// avisar — por eso a veces "no salía" el recibo.
+function abrirVentanaRecibo() {
+  const win = window.open('', '_blank')
+  if (win) win.document.write('<p style="font-family:Arial,sans-serif;color:#666;padding:20px">Generando recibo…</p>')
+  return win
+}
+
+async function generarReciboCompra(lote, pagos, corrales, winPrevia) {
+  const win = winPrevia || abrirVentanaRecibo()
+  if (!win) { alert('El navegador bloqueó la ventana del recibo. Permití las ventanas emergentes para este sitio (ícono en la barra de direcciones) y volvé a tocar 🖨️ Recibo.'); return }
   const numero = await siguienteNumeroRecibo(supabase)
   const fecha = pagos[0]?.fecha ? new Date(pagos[0].fecha + 'T12:00:00').toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', year: 'numeric' }) : new Date().toLocaleDateString('es-AR')
   const proveedor = lote.procedencia || ''
@@ -1411,7 +1423,7 @@ async function generarReciboCompra(lote, pagos, corrales) {
     </table>
   </div>`
 
-  const win = window.open('', '_blank')
+  win.document.open()
   win.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Recibo pago hacienda</title><style>@media print{.no-print{display:none;}}body{font-family:Arial,sans-serif;background:#fff;padding:10px;}</style></head><body>
     <div style="text-align:right;margin-bottom:10px;" class="no-print"><button onclick="window.print()" style="padding:8px 20px;font-size:14px;cursor:pointer;background:#1A3D6B;color:#fff;border:none;border-radius:6px;">🖨️ Imprimir / Guardar PDF</button></div>
     ${bloque}<div style="border-top:2px dashed #999;margin:16px 0;text-align:center;font-size:11px;color:#999;padding:4px 0;">✂ &nbsp;&nbsp; CORTAR AQUÍ &nbsp;&nbsp; ✂</div>${bloque}
@@ -1826,6 +1838,10 @@ function GestionComercial({ lotes, corrales, esDueno, cargarDatos, contactos, us
     const retSinCert = formPago.pagos.filter(p => p.tipo === 'retencion' && (parseFloat(p.monto) || 0) > 0 && !(p.retencion_certificado || '').trim())
     if (retSinCert.length > 0 && !confirm('Hay una retención sin número de certificado. ¿La registro igual? (el número lo podés agregar después volviendo a cargarla)')) return
     setGuardando(true)
+    // La ventana del recibo se abre ya, con el clic; se llena al terminar.
+    const winRecibo = abrirVentanaRecibo()
+    const cerrarRecibo = () => { try { winRecibo?.close() } catch (_) {} }
+    const pagosRegistrados = []
 
     const totalLote = totalLoteCalc(lote)
     const pagosActuales = pagosMap[lote.id] || []
@@ -1879,7 +1895,8 @@ function GestionComercial({ lotes, corrales, esDueno, cargarDatos, contactos, us
         descripcion: pago.tipo === 'canje' && pago.canje_detalle ? `${desc} — Canje, a cambio de: ${pago.canje_detalle}` : desc,
         observaciones: esRetencion ? `${impuestoRet} · Cert. N° ${certRet || 's/n'}` : esDescuento ? conceptoDesc : null,
       }).select().single()
-      if (errPago) { alert('Error al registrar el pago: ' + errPago.message); setGuardando(false); return }
+      if (errPago) { alert('Error al registrar el pago: ' + errPago.message); cerrarRecibo(); setGuardando(false); return }
+      pagosRegistrados.push(pagoInsertado)
 
       if (esRetencion) {
         const { error: errRet } = await supabase.from('retenciones').insert({
@@ -1891,7 +1908,7 @@ function GestionComercial({ lotes, corrales, esDueno, cargarDatos, contactos, us
           // Sin la retención registrada, el pago no puede quedar: se deshace.
           await supabase.from('pagos_compras').delete().eq('id', pagoInsertado.id)
           alert('No se pudo registrar la retención: ' + errRet.message + '\n\nNo se guardó ese pago; revisá e intentá de nuevo.')
-          setGuardando(false); return
+          cerrarRecibo(); setGuardando(false); return
         }
       }
 
@@ -1910,7 +1927,7 @@ function GestionComercial({ lotes, corrales, esDueno, cargarDatos, contactos, us
           cuotas_pagadas: 0, saldo_pendiente: monto, estado: 'activo',
           registrado_por: usuario?.id,
         }).select().single()
-        if (errCred) { alert('El pago se registró, pero no se pudo crear el crédito: ' + errCred.message); setGuardando(false); return }
+        if (errCred) { alert('El pago se registró, pero no se pudo crear el crédito: ' + errCred.message); cerrarRecibo(); setGuardando(false); return }
         const cuotasAInsertar = []
         for (let i = 0; i < cuotas; i++) {
           let fechaCuota = formPago.credito_vencimiento || formPago.fecha
@@ -1926,11 +1943,11 @@ function GestionComercial({ lotes, corrales, esDueno, cargarDatos, contactos, us
       } else if (pago.tipo !== 'canje' && !esRetencion && !esDescuento) {
         if (pago.es_paralelo) {
           const { data: cp, error: errCp } = await supabase.from('caja_paralela').insert({ fecha: formPago.fecha, tipo: 'egreso', descripcion: desc, monto, pago_compra_id: pagoInsertado?.id }).select().single()
-          if (errCp) { alert('El pago se registró, pero no se pudo cargar en Caja 2: ' + errCp.message); setGuardando(false); return }
+          if (errCp) { alert('El pago se registró, pero no se pudo cargar en Caja 2: ' + errCp.message); cerrarRecibo(); setGuardando(false); return }
           pagoCajaId = cp?.id || null
         } else {
           const { data: co, error: errCo } = await supabase.from('caja_oficial').insert({ fecha: formPago.fecha, tipo: 'egreso', categoria: 'Pago compra hacienda', descripcion: desc, monto, forma_pago: formaPago, pago_compra_id: pagoInsertado?.id }).select().single()
-          if (errCo) { alert('El pago se registró, pero no se pudo cargar en caja oficial: ' + errCo.message); setGuardando(false); return }
+          if (errCo) { alert('El pago se registró, pero no se pudo cargar en caja oficial: ' + errCo.message); cerrarRecibo(); setGuardando(false); return }
           pagoCajaId = co?.id || null
         }
       }
@@ -1939,7 +1956,7 @@ function GestionComercial({ lotes, corrales, esDueno, cargarDatos, contactos, us
         const { error: eCheq } = await supabase.from('cheques').insert({ tipo: 'emitido', numero: pago.cheque_propio.numero || null, banco: pago.cheque_propio.banco || null, monto, fecha_cobro: formPago.fecha, fecha_vencimiento: pago.cheque_propio.fecha_vencimiento, beneficiario: lote.procedencia || null, estado: 'entregado', es_paralelo: pago.es_paralelo || false, es_electronico: pago.tipo === 'e-cheq', caja_oficial_id: pagoCajaId, pago_compra_id: pagoInsertado?.id })
         // Antes esto no revisaba ningún error — la caja quedaba cargada y el
         // cheque se perdía sin ningún aviso (pasó con los pagos a Bertea).
-        if (eCheq) { alert(`El cheque N° ${pago.cheque_propio.numero || '(sin número)'} no se pudo guardar en la cartera (${eCheq.message}). El pago NO se terminó de confirmar — revisá e intentá de nuevo.`); setGuardando(false); return }
+        if (eCheq) { alert(`El cheque N° ${pago.cheque_propio.numero || '(sin número)'} no se pudo guardar en la cartera (${eCheq.message}). El pago NO se terminó de confirmar — revisá e intentá de nuevo.`); cerrarRecibo(); setGuardando(false); return }
       } else if (pago.subtipo_cheque === 'tercero' && pago.cheque_tercero_ids?.length > 0) {
         for (const chId of pago.cheque_tercero_ids) {
           await supabase.from('cheques').update({ estado: 'entregado', beneficiario: lote.procedencia || null }).eq('id', parseInt(chId))
@@ -1973,6 +1990,11 @@ function GestionComercial({ lotes, corrales, esDueno, cargarDatos, contactos, us
     setGuardando(false)
     await cargarDatos()
     await cargarPagos()
+    // Recibo de ESTE pago (todas las formas de pago juntas). Antes no salía
+    // solo, y si con este pago la compra quedaba saldada y tenía más de 40
+    // días, se iba a "Archivadas" y desaparecía el botón del recibo.
+    if (winRecibo) generarReciboCompra(lote, pagosRegistrados.filter(Boolean), corrales, winRecibo)
+    else alert('El pago quedó registrado, pero el navegador bloqueó la ventana del recibo. Lo podés sacar desde 🖨️ Recibo (si la compra quedó saldada, está en "Archivadas").')
   }
 
   async function eliminarPago(p, l, pagos, total, motivo) {
@@ -2029,6 +2051,26 @@ function GestionComercial({ lotes, corrales, esDueno, cargarDatos, contactos, us
     await supabase.from('lotes').update(datosLote).eq('id', l.id)
     await cargarDatos()
     await cargarPagos()
+  }
+
+  // Un pago se suele hacer con varias formas a la vez (cheques + efectivo):
+  // quedan como renglones separados con la misma fecha. Este botón saca un
+  // solo recibo con todo lo pagado ese día.
+  function botonesReciboPorDia(l, pagos) {
+    const porFecha = {}
+    pagos.forEach(p => { if (p.fecha) (porFecha[p.fecha] = porFecha[p.fecha] || []).push(p) })
+    const dias = Object.keys(porFecha).filter(f => porFecha[f].length > 1).sort()
+    if (!dias.length) return null
+    return (
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
+        {dias.map(f => (
+          <button key={f} onClick={() => generarReciboCompra(l, porFecha[f], corrales)}
+            style={{ padding: '4px 10px', fontSize: 11, background: S.accentLight, border: `1px solid ${S.accent}`, color: S.accent, borderRadius: 5, cursor: 'pointer' }}>
+            🖨️ Recibo del pago del {new Date(f + 'T12:00:00').toLocaleDateString('es-AR')}
+          </button>
+        ))}
+      </div>
+    )
   }
 
   const hoy40 = new Date(Date.now() - 40 * 86400000)
@@ -2233,6 +2275,7 @@ function GestionComercial({ lotes, corrales, esDueno, cargarDatos, contactos, us
                                   </div>
                                 ))}
                               </div>
+                              {botonesReciboPorDia(l, pagos)}
                             </div>
                           </div>
                           <div style={{ display: 'flex', gap: 8 }}>
@@ -2435,6 +2478,7 @@ function GestionComercial({ lotes, corrales, esDueno, cargarDatos, contactos, us
                               </div>
                             ))}
                           </div>
+                          {botonesReciboPorDia(l, pagosArch)}
                         </div>
                       )}
                       </div>
