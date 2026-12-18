@@ -1742,7 +1742,14 @@ function TabOrdenes({ ordenes, campos, campanas, campanaActiva, stockAgro, carga
     const campoD = campos.find(c => c.id === d.campoId)
     const key = `${d.campoId}-${d.lote ? d.lote.id : 'todo'}`
     const planesD = planes.filter(p => String(p.campana_id) === String(form.campana_id) && p.campo_id === d.campoId && (d.lote ? p.lote_id === d.lote.id : !p.lote_id))
-    const haPlan = planesD.reduce((sum, p) => sum + (parseFloat(p.superficie_ha) || 0), 0)
+    // Fina y gruesa en el mismo campo/lote (ej. trigo y después maíz en Vidal)
+    // son las mismas hectáreas: antes se sumaban y daba el doble (124 en vez
+    // de 62). Se suma por separado lo de invierno y lo de verano (así un campo
+    // partido en soja + maíz sigue sumando) y se toma el mayor de los dos.
+    const esFina = p => /trigo|cebada|avena|centeno|colza|carinata|arveja|garbanzo|lenteja/i.test(p.cultivo || '')
+    const haFina = planesD.filter(esFina).reduce((sum, p) => sum + (parseFloat(p.superficie_ha) || 0), 0)
+    const haGruesa = planesD.filter(p => !esFina(p)).reduce((sum, p) => sum + (parseFloat(p.superficie_ha) || 0), 0)
+    const haPlan = Math.max(haFina, haGruesa)
     const haTrab = haTrabajables(d.lote || campoD)
     const haDefault = haPlan || haTrab
     const origen = haPlan ? 'sembrado en la campaña' : (parseFloat((d.lote || campoD)?.superficie_trabajable_ha) ? 'trabajables' : 'contrato')
