@@ -232,7 +232,18 @@ export default function Personal({ usuario }) {
   const anio = new Date().getFullYear()
   const pagosAnio = pagos.filter(p => diaDe(p.fecha).getFullYear() === anio)
   const totalAnio = pagosAnio.reduce((s, p) => s + (p.monto || 0), 0)
-  const sueldosBase = empleados.filter(e => e.activo).reduce((s, e) => s + (e.sueldo_base || 0), 0)
+  // Gasto mensual promedio en personal: lo realmente pagado (pagos registrados)
+  // en los meses cerrados desde septiembre 2026 (corte de carga completa),
+  // últimos 6 como máximo. Antes mostraba la suma de los sueldos base cargados
+  // en cada empleado, que no refleja lo que se paga de verdad.
+  const mesHoy = new Date().toISOString().slice(0, 7)
+  const porMes = {}
+  pagos.forEach(p => {
+    const mk = (p.fecha || '').slice(0, 7)
+    if (mk >= '2026-09' && mk < mesHoy) porMes[mk] = (porMes[mk] || 0) + (parseFloat(p.monto) || 0)
+  })
+  const mesesProm = Object.keys(porMes).sort().slice(-6)
+  const promedioMensual = mesesProm.length ? Math.round(mesesProm.reduce((s, mk) => s + porMes[mk], 0) / mesesProm.length) : 0
 
   return (
     <div>
@@ -245,7 +256,7 @@ export default function Personal({ usuario }) {
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10, marginBottom: '1.5rem' }}>
         {[
           { label: 'Empleados activos', val: empleados.filter(e => e.activo).length },
-          { label: 'Sueldos base mensuales', val: `$${sueldosBase.toLocaleString('es-AR')}` },
+          { label: `Gasto mensual promedio${mesesProm.length ? ` (${mesesProm.length} ${mesesProm.length === 1 ? 'mes' : 'meses'})` : ''}`, val: `$${promedioMensual.toLocaleString('es-AR')}` },
           { label: `Pagado en ${anio}`, val: `$${totalAnio.toLocaleString('es-AR')}`, color: S.green },
           { label: 'Pagos registrados', val: pagos.length },
         ].map((m, i) => (
