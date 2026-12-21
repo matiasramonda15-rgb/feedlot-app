@@ -266,6 +266,7 @@ export async function generarHojaConMapa({ titulo, subtitulo, operario, lotes = 
     const aX = px => (px * im.naturalWidth - rc.x) * esc, aY = py => y + (py * im.naturalHeight - rc.y) * esc
     ctx.save(); ctx.globalCompositeOperation = 'multiply'; ctx.fillStyle = color
     destinos.filter(d => (m.campo_ids || []).map(Number).includes(Number(d.campo_id))).forEach(d => {
+      ctx.fillStyle = d.color || color
       let ps = pols.filter(p => p.mapa_id === m.id && p.campo_id === Number(d.campo_id) && (p.lote_id || null) === (d.lote_id ? Number(d.lote_id) : null))
       if (!ps.length && !d.lote_id) ps = pols.filter(p => p.mapa_id === m.id && p.campo_id === Number(d.campo_id))
       if (!ps.length) sinMarcar.push(d)
@@ -374,6 +375,162 @@ export async function compartirArchivos(archivos, titulo) {
   archivos.forEach(f => { const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; document.body.appendChild(a); a.click(); a.remove() })
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Rotación por campaña: qué se sembró en cada lote, fina y gruesa, año por año.
+// Sale del plan de cultivos de cada campaña; si una campaña vieja no tiene
+// plan cargado para un lote, se completa con lo que se cosechó ahí.
+// ─────────────────────────────────────────────────────────────────────────────
+const COLOR_CULTIVO = { maiz: '#F2C200', soja: '#3BA55C', trigo: '#C8873A', cebada: '#E0B070', alfalfa: '#8E6CEF', girasol: '#FF8C1A', sorgo: '#D9534F', avena: '#B5C99A', centeno: '#9C8F6B', colza: '#E3E34B', vicia: '#5BC0DE' }
+const normCult = c => (c || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()
+const colorCultivo = c => COLOR_CULTIVO[normCult(c)] || '#9AA0A6'
+const esFinaCult = c => /trigo|cebada|avena|centeno|colza|carinata|arveja|garbanzo|lenteja|vicia/.test(normCult(c))
+
+function RotacionLotes({ campos, S }) {
+  const [campanas, setCampanas] = useState([])
+  const [regs, setRegs] = useState([])
+  const [campSel, setCampSel] = useState('')
+  const [imgs, setImgs] = useState({})
+  const [cargando, setCargando] = useState(true)
+
+  useEffect(() => {
+    (async () => {
+      const [{ data: ca }, { data: pl }, { data: co }] = await Promise.all([
+        supabase.from('campanas').select('id, nombre, año_inicio').order('año_inicio', { ascending: false }),
+        supabase.from('plan_cultivos').select('campana_id, campo_id, lote_id, cultivo, superficie_ha'),
+        supabase.from('cosechas').select('campana_id, campo_id, lote_id, cultivo'),
+      ])
+      const lista = (pl || []).filter(p => p.cultivo).map(p => ({ ...p, ha: parseFloat(p.superficie_ha) || 0, origen: 'plan' }))
+      const clave = r => `${r.campana_id}|${r.campo_id}|${r.lote_id || 0}|${esFinaCult(r.cultivo) ? 'F' : 'G'}`
+      const vistos = new Set(lista.map(clave))
+      ;(co || []).filter(c => c.cultivo).forEach(c => {
+        // Sin plan: la superficie sale del lote (o del campo) — trabajables si están cargadas
+        const campo = campos.find(x => x.id === Number(c.campo_id))
+        const lote = c.lote_id ? (campo?.lotes_agricolas || []).find(x => x.id === Number(c.lote_id)) : null
+        const ref = lote || campo
+        const ha = parseFloat(ref?.superficie_trabajable_ha) || parseFloat(ref?.superficie_ha) || 0
+        const r = { campana_id: c.campana_id, campo_id: c.campo_id, lote_id: c.lote_id, cultivo: c.cultivo, ha, origen: 'cosecha' }
+        if (!vistos.has(clave(r))) { vistos.add(clave(r)); lista.push(r) }
+      })
+      setCampanas(ca || [])
+      setRegs(lista)
+      setCampSel(String((ca || []).find(c => lista.some(r => r.campana_id === c.id))?.id || ''))
+      setCargando(false)
+    })()
+  }, [])
+
+  const regsCamp = regs.filter(r => String(r.campana_id) === campSel)
+  const fina = regsCamp.filter(r => esFinaCult(r.cultivo))
+  const gruesa = regsCamp.filter(r => !esFinaCult(r.cultivo))
+
+  useEffect(() => {
+    if (!campSel) return
+    let ok = true
+    setImgs({})
+    ;(async () => {
+      for (const [k, lista] of [['fina', fina], ['gruesa', gruesa]]) {
+        if (!lista.length) continue
+        const url = await mapaPintadoDataURL({ destinos: lista.map(r => ({ campo_id: r.campo_id, lote_id: r.lote_id, color: colorCultivo(r.cultivo) })) })
+        if (ok) setImgs(prev => ({ ...prev, [k]: url || 'sin-mapa' }))
+      }
+    })()
+    return () => { ok = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [campSel, regs.length])
+
+  const nombreLote = (campoId, loteId) => {
+    const c = campos.find(x => x.id === Number(campoId))
+    const l = loteId ? (c?.lotes_agricolas || []).find(x => x.id === Number(loteId)) : null
+    return `${c?.nombre || 'Campo'}${l ? ` · Lote ${l.numero}` : ''}`
+  }
+  const leyenda = lista => {
+    const porC = {}
+    lista.forEach(r => { porC[r.cultivo] = (porC[r.cultivo] || 0) + r.ha })
+    return (
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: 12, marginTop: 6 }}>
+        {Object.entries(porC).map(([c, ha]) => (
+          <span key={c} style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+            <span style={{ width: 12, height: 12, borderRadius: 3, background: colorCultivo(c), display: 'inline-block' }} />
+            {c}{ha ? ` · ${ha.toLocaleString('es-AR', { maximumFractionDigits: 1 })} ha` : ''}
+          </span>
+        ))}
+      </div>
+    )
+  }
+  const panel = (titulo, k, lista) => (
+    <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 10, padding: '0.75rem', flex: '1 1 340px', minWidth: 0 }}>
+      <div style={{ fontWeight: 700, fontSize: 14 }}>{titulo}</div>
+      {!lista.length ? <div style={{ fontSize: 12, color: S.hint, padding: '1rem 0' }}>Sin cultivos cargados.</div> : <>
+        {leyenda(lista)}
+        <div style={{ marginTop: 8, minHeight: 120, display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#fafafa', borderRadius: 6 }}>
+          {!imgs[k] ? <span style={{ fontSize: 12, color: S.hint }}>Pintando el plano…</span>
+            : imgs[k] === 'sin-mapa' ? <span style={{ fontSize: 12, color: S.hint }}>Estos campos no tienen mapa con lotes marcados.</span>
+            : <img src={imgs[k]} alt={titulo} style={{ maxWidth: '100%', borderRadius: 6 }} />}
+        </div>
+        {imgs[k] && imgs[k] !== 'sin-mapa' && (
+          <a href={imgs[k]} download={`rotacion-${campanas.find(c => String(c.id) === campSel)?.nombre?.replace('/', '-') || ''}-${k}.png`} style={{ fontSize: 12, color: S.accent, display: 'inline-block', marginTop: 6 }}>⬇ Descargar plano</a>
+        )}
+      </>}
+    </div>
+  )
+
+  // Historia por lote: una fila por campo/lote, una columna por campaña
+  const campConDatos = campanas.filter(c => regs.some(r => r.campana_id === c.id))
+  const filas = [...new Set(regs.map(r => `${r.campo_id}|${r.lote_id || 0}`))]
+    .map(k => { const [c, l] = k.split('|'); return { k, campo_id: Number(c), lote_id: Number(l) || null, nombre: nombreLote(c, Number(l) || null) } })
+    .sort((a, b) => a.nombre.localeCompare(b.nombre, undefined, { numeric: true }))
+  const celda = (f, camp) => {
+    const rs = regs.filter(r => r.campana_id === camp.id && r.campo_id === f.campo_id && (r.lote_id || null) === f.lote_id)
+    if (!rs.length) return <span style={{ color: S.hint }}>—</span>
+    const orden = rs.slice().sort((a, b) => (esFinaCult(b.cultivo) ? 1 : 0) - (esFinaCult(a.cultivo) ? 1 : 0))
+    return (
+      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+        {orden.map((r, i) => (
+          <span key={i} title={r.origen === 'cosecha' ? 'Sale de la cosecha (sin plan cargado)' : ''} style={{ padding: '2px 7px', borderRadius: 4, fontSize: 11, fontWeight: 600, background: colorCultivo(r.cultivo), color: '#222', opacity: r.origen === 'cosecha' ? 0.8 : 1 }}>
+            {r.cultivo}{r.origen === 'cosecha' ? '*' : ''}
+          </span>
+        ))}
+      </div>
+    )
+  }
+
+  if (cargando) return <div style={{ fontSize: 13, color: S.hint, padding: '1rem 0' }}>Cargando rotación…</div>
+  if (!regs.length) return <div style={{ fontSize: 13, color: S.hint, padding: '1rem 0' }}>Todavía no hay cultivos cargados en ninguna campaña.</div>
+
+  return (
+    <div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10, flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 13, fontWeight: 600 }}>Campaña</span>
+        <select value={campSel} onChange={e => setCampSel(e.target.value)} style={{ padding: '6px 10px', fontSize: 13, borderRadius: 6, border: `1px solid ${S.border}` }}>
+          {campConDatos.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
+        </select>
+      </div>
+      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 18 }}>
+        {panel('🌾 Fina (invierno)', 'fina', fina)}
+        {panel('🌽 Gruesa (verano)', 'gruesa', gruesa)}
+      </div>
+
+      <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 6 }}>Historia por lote</div>
+      <div style={{ border: `1px solid ${S.border}`, borderRadius: 8, overflow: 'auto' }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+          <thead><tr style={{ background: S.bg }}>
+            <th style={{ padding: '8px 12px', textAlign: 'left', fontSize: 10, color: S.muted, textTransform: 'uppercase' }}>Campo / lote</th>
+            {campConDatos.map(c => <th key={c.id} style={{ padding: '8px 12px', textAlign: 'left', fontSize: 10, color: S.muted, textTransform: 'uppercase' }}>{c.nombre}</th>)}
+          </tr></thead>
+          <tbody>
+            {filas.map(f => (
+              <tr key={f.k} style={{ borderTop: `1px solid ${S.border}` }}>
+                <td style={{ padding: '7px 12px', fontWeight: 600, whiteSpace: 'nowrap' }}>{f.nombre}</td>
+                {campConDatos.map(c => <td key={c.id} style={{ padding: '7px 12px' }}>{celda(f, c)}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div style={{ fontSize: 11, color: S.hint, marginTop: 6 }}>Sale del plan de cultivos de cada campaña. * = no tenía plan cargado; se tomó de la cosecha.</div>
+    </div>
+  )
+}
+
 // ── Pestaña de administración ──
 export default function MapasCampos({ campos, S, Label, inputStyle, usuario }) {
   const mapas = useMapas()
@@ -382,6 +539,7 @@ export default function MapasCampos({ campos, S, Label, inputStyle, usuario }) {
   const [guardando, setGuardando] = useState(false)
   const [viendo, setViendo] = useState(null)
   const [marcando, setMarcando] = useState(null)
+  const [vistaMapas, setVistaMapas] = useState('mapas')
 
   useEffect(() => {
     mapas.forEach(async m => {
@@ -424,8 +582,15 @@ export default function MapasCampos({ campos, S, Label, inputStyle, usuario }) {
 
   const camposSinMapa = campos.filter(c => !mapasDeCampo(mapas, c.id).length)
 
+  const tabBtn = (k, label) => (
+    <button onClick={() => setVistaMapas(k)} style={{ padding: '6px 14px', fontSize: 13, fontWeight: 600, borderRadius: 6, cursor: 'pointer', border: `1px solid ${vistaMapas === k ? S.accent : S.border}`, background: vistaMapas === k ? S.accent : S.surface, color: vistaMapas === k ? '#fff' : S.text }}>{label}</button>
+  )
+  const selectorVista = <div style={{ display: 'flex', gap: 6, marginBottom: 14 }}>{tabBtn('mapas', '🗺 Mapas')}{tabBtn('rotacion', '🔄 Rotación por campaña')}</div>
+  if (vistaMapas === 'rotacion') return <div>{selectorVista}<RotacionLotes campos={campos} S={S} /></div>
+
   return (
     <div>
+      {selectorVista}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, flexWrap: 'wrap', marginBottom: '1rem' }}>
         <div>
           <div style={{ fontSize: 16, fontWeight: 700 }}>🗺 Mapas de los campos</div>
