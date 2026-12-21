@@ -360,6 +360,7 @@ export async function mapaPintadoDataURL({ destinos, color = '#FFC800' }) {
     const aX = px => (px * im.naturalWidth - rc.x) * esc, aY = py => y + (py * im.naturalHeight - rc.y) * esc
     ctx.save(); ctx.globalCompositeOperation = 'multiply'; ctx.fillStyle = color
     destinos.filter(d => (m.campo_ids || []).map(Number).includes(Number(d.campo_id))).forEach(d => {
+      ctx.fillStyle = d.color || color
       let ps = pols.filter(p => p.mapa_id === m.id && p.campo_id === Number(d.campo_id) && (p.lote_id || null) === (d.lote_id ? Number(d.lote_id) : null))
       if (!ps.length && !d.lote_id) ps = pols.filter(p => p.mapa_id === m.id && p.campo_id === Number(d.campo_id))
       ps.forEach(p => p.partes.forEach(pt => { ctx.beginPath(); pt.forEach(([px, py], i) => { const X = aX(px), Y = aY(py); i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y) }); ctx.closePath(); ctx.fill() }))
