@@ -790,6 +790,7 @@ function TabCampanas({ campanas, campos, setCampanaActiva, campanaActiva, cargar
   const [planes, setPlanes] = useState([])
   const [campanaVista, setCampanaVista] = useState(null)
   const [lotesDeCampo, setLotesDeCampo] = useState([])
+  const [filtroCultivo, setFiltroCultivo] = useState('')
 
   useEffect(() => {
     if (campanaActiva) { setCampanaVista(campanaActiva.id); cargarPlanes(campanaActiva.id) }
@@ -964,6 +965,28 @@ function TabCampanas({ campanas, campos, setCampanaActiva, campanaActiva, cargar
             </Card>
           )}
 
+          {/* Filtro por cultivo con el total de hectáreas de cada uno */}
+          {(() => {
+            const haDe = lista => lista.reduce((s, p) => s + (parseFloat(p.superficie_ha) || 0), 0)
+            const cultivos = [...new Set(planes.map(p => p.cultivo).filter(Boolean))].sort()
+            const fmtHa = n => `${n.toLocaleString('es-AR', { maximumFractionDigits: 2 })} ha`
+            const chip = (valor, label, ha) => {
+              const activo = filtroCultivo === valor
+              return (
+                <button key={valor || 'todos'} onClick={() => setFiltroCultivo(valor)}
+                  style={{ padding: '6px 12px', fontSize: 12, fontWeight: 600, borderRadius: 16, cursor: 'pointer', border: `1px solid ${activo ? S.accent : S.border}`, background: activo ? S.accent : S.surface, color: activo ? '#fff' : S.text }}>
+                  {label} · {fmtHa(ha)}
+                </button>
+              )
+            }
+            return planes.length > 0 && (
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+                {chip('', 'Todos', haDe(planes))}
+                {cultivos.map(c => chip(c, c, haDe(planes.filter(p => p.cultivo === c))))}
+              </div>
+            )
+          })()}
+
           <div style={{ border: `1px solid ${S.border}`, borderRadius: 8, overflow: 'hidden' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
               <thead><tr style={{ background: S.bg }}>
@@ -973,7 +996,7 @@ function TabCampanas({ campanas, campos, setCampanaActiva, campanaActiva, cargar
               </tr></thead>
               <tbody>
                 {planes.length === 0 && <tr><td colSpan={7} style={{ padding: '2rem', textAlign: 'center', color: S.hint }}>No hay cultivos planificados para esta campaña.</td></tr>}
-                {planes.map(p => (
+                {planes.filter(p => !filtroCultivo || p.cultivo === filtroCultivo).map(p => (
                   <tr key={p.id} style={{ borderBottom: `1px solid ${S.border}` }}>
                     <td style={{ padding: '8px 12px', fontWeight: 600 }}>{p.campos?.nombre}</td>
                     <td style={{ padding: '8px 12px', color: S.muted }}>{p.lotes_agricolas ? `Lote ${p.lotes_agricolas.numero}` : 'Todo el campo'}</td>
@@ -989,6 +1012,17 @@ function TabCampanas({ campanas, campos, setCampanaActiva, campanaActiva, cargar
                     </td>
                   </tr>
                 ))}
+                {planes.length > 0 && (() => {
+                  const vis = planes.filter(p => !filtroCultivo || p.cultivo === filtroCultivo)
+                  const ha = vis.reduce((s, p) => s + (parseFloat(p.superficie_ha) || 0), 0)
+                  return (
+                    <tr style={{ background: S.bg }}>
+                      <td colSpan={3} style={{ padding: '8px 12px', fontWeight: 700 }}>Total {filtroCultivo || 'sembrado'} · {vis.length} {vis.length === 1 ? 'lote' : 'lotes'}</td>
+                      <td style={{ padding: '8px 12px', fontFamily: 'monospace', fontWeight: 700 }}>{ha.toLocaleString('es-AR', { maximumFractionDigits: 2 })} ha</td>
+                      <td colSpan={3}></td>
+                    </tr>
+                  )
+                })()}
               </tbody>
             </table>
           </div>
