@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { supabase } from '../supabase'
 import { pedirRemitoRetiro } from '../shared/retiroRemito'
 
@@ -98,6 +98,9 @@ export default function Contactos({ usuario }) {
   const [ventasGranos, setVentasGranos] = useState([])
   const [ventasActivos, setVentasActivos] = useState([])
   const [pagosVenta, setPagosVenta] = useState({})
+  // Función que arma la cuenta corriente de pantalla (la setea la ficha del contacto);
+  // el PDF la usa para imprimir exactamente lo mismo que se ve.
+  const armarMovimientosRef = useRef(null)
   const [pagosCompra, setPagosCompra] = useState({})
   const [vencimientosCompra, setVencimientosCompra] = useState({})
   const [filtro, setFiltro] = useState('')
@@ -534,10 +537,29 @@ export default function Contactos({ usuario }) {
     return window.jspdf.jsPDF
   }
 
+  // Movimientos para el PDF: los MISMOS de la pantalla (armarMovimientosPantalla),
+  // con el filtro opcional de fechas. Si por algún motivo la ficha no está abierta,
+  // no se genera el PDF (antes había dos cálculos distintos y daban diferente).
+  function movimientosParaPDF(nombre, esParalela, desde = null, hasta = null) {
+    const ref = armarMovimientosRef.current
+    if (!ref || ref.nombre !== nombre) throw new Error('Abrí la ficha del contacto para generar el resumen.')
+    const { movConSaldo } = ref.fn(esParalela)
+    const filas = movConSaldo.map(m => ({ fecha: m.fecha, tipo: m.descripcion || m.tipo, debito: Number(m.debito) || 0, credito: Number(m.credito) || 0, saldoAcum: m.saldoAcum }))
+    if (!desde && !hasta) return filas
+    const antes = filas.filter(m => desde && (m.fecha || '') < desde)
+    const enRango = filas.filter(m => (!desde || (m.fecha || '') >= desde) && (!hasta || (m.fecha || '') <= hasta))
+    const res = []
+    if (antes.length) res.push({ fecha: desde, tipo: `Saldo anterior al ${new Date(desde + 'T12:00:00').toLocaleDateString('es-AR')}`, debito: 0, credito: 0, saldoAcum: antes[antes.length - 1].saldoAcum })
+    return [...res, ...enRango]
+  }
+
   async function descargarPDFResumen(nombre) {
     const contactoData = contactos.find(c => c.nombre === nombre)
-    const movOficial = construirMovimientosParaImpresion(nombre, false, filtroResumenDesde || null, filtroResumenHasta || null)
-    const movParalela = puedeVerParalelo ? construirMovimientosParaImpresion(nombre, true, filtroResumenDesde || null, filtroResumenHasta || null) : []
+    let movOficial, movParalela
+    try {
+      movOficial = movimientosParaPDF(nombre, false, filtroResumenDesde || null, filtroResumenHasta || null)
+      movParalela = puedeVerParalelo ? movimientosParaPDF(nombre, true, filtroResumenDesde || null, filtroResumenHasta || null) : []
+    } catch (e) { alert(e.message); return }
     const fmt = n => `$ ${Math.round(n || 0).toLocaleString('es-AR')}`
     const fmtFecha = f => f ? new Date(f + 'T12:00:00').toLocaleDateString('es-AR') : '—'
 
@@ -578,8 +600,11 @@ export default function Contactos({ usuario }) {
 
   function generarResumenCuenta(nombre) {
     const contactoData = contactos.find(c => c.nombre === nombre)
-    const movOficial = construirMovimientosParaImpresion(nombre, false, filtroResumenDesde || null, filtroResumenHasta || null)
-    const movParalela = puedeVerParalelo ? construirMovimientosParaImpresion(nombre, true, filtroResumenDesde || null, filtroResumenHasta || null) : []
+    let movOficial, movParalela
+    try {
+      movOficial = movimientosParaPDF(nombre, false, filtroResumenDesde || null, filtroResumenHasta || null)
+      movParalela = puedeVerParalelo ? movimientosParaPDF(nombre, true, filtroResumenDesde || null, filtroResumenHasta || null) : []
+    } catch (e) { alert(e.message); return }
     const fmt = n => `$ ${Math.round(n || 0).toLocaleString('es-AR')}`
     const fmtFecha = f => f ? new Date(f + 'T12:00:00').toLocaleDateString('es-AR') : '—'
 
@@ -888,291 +913,9 @@ export default function Contactos({ usuario }) {
       .filter(m => m.kgPendiente > 0.5)
     const contactoData = contactos.find(c => c.nombre === nombre)
 
-    return (
-      <div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: '1.5rem' }}>
-          <button onClick={() => setContactoSeleccionado(null)}
-            style={{ padding: '7px 14px', fontSize: 12, background: 'transparent', border: `1px solid ${S.border}`, color: S.muted, borderRadius: 6, cursor: 'pointer' }}>
-            ← Volver
-          </button>
-          <div>
-            <div style={{ fontSize: 20, fontWeight: 700 }}>{nombre}</div>
-            {(contactoData?.tipos?.length > 0 || contactoData?.tipo) && <div style={{ fontSize: 12, color: S.muted, textTransform: 'capitalize' }}>{(contactoData.tipos?.length > 0 ? contactoData.tipos : [contactoData.tipo]).map(t => t.replace(/_/g, ' ')).join(' · ')}</div>}
-          </div>
-          <div style={{ display: 'flex', gap: 8, marginLeft: 'auto' }}>
-            <button onClick={() => generarResumenCuenta(nombre)}
-              style={{ padding: '7px 14px', fontSize: 12, background: 'transparent', border: `1px solid ${S.border}`, color: S.text, borderRadius: 6, cursor: 'pointer' }}>
-              🖨️ Imprimir / Enviar resumen
-            </button>
-            <button onClick={() => descargarPDFResumen(nombre)}
-              style={{ padding: '7px 14px', fontSize: 12, background: S.accentLight, border: `1px solid ${S.accent}`, color: S.accent, borderRadius: 6, cursor: 'pointer' }}>
-              ⬇️ Descargar PDF
-            </button>
-            {contactoData && (
-              <>
-                <button onClick={async () => {
-                  await supabase.from('contactos').update({ cuenta_verificada: !contactoData.cuenta_verificada }).eq('id', contactoData.id)
-                  setContactos(prev => prev.map(c => c.id === contactoData.id ? { ...c, cuenta_verificada: !contactoData.cuenta_verificada } : c))
-                }} style={{ padding: '7px 14px', fontSize: 12, background: contactoData.cuenta_verificada ? S.greenLight : 'transparent', border: `1px solid ${contactoData.cuenta_verificada ? S.green : S.border}`, color: contactoData.cuenta_verificada ? S.green : S.muted, borderRadius: 6, cursor: 'pointer' }}>
-                  {contactoData.cuenta_verificada ? '✓ Cuenta revisada' : '○ Marcar como revisada'}
-                </button>
-                <button onClick={() => { const tiposDelContacto = contactoData.tipos && contactoData.tipos.length > 0 ? contactoData.tipos : (contactoData.tipo ? [contactoData.tipo] : []); const conocidos = tiposDelContacto.filter(t => TIPOS.includes(t)); const custom = tiposDelContacto.find(t => !TIPOS.includes(t)) || ''; setFormContacto({...contactoData, tipos: conocidos, tipo_otro: custom}); setContactoSeleccionado(null); setShowForm(true) }}
-                  style={{ padding: '7px 14px', fontSize: 12, background: S.accentLight, border: `1px solid ${S.accent}`, color: S.accent, borderRadius: 6, cursor: 'pointer' }}>
-                  Editar contacto
-                </button>
-                <button onClick={async () => { await eliminarContacto(contactoData.id); setContactoSeleccionado(null) }}
-                  style={{ padding: '7px 14px', fontSize: 12, background: S.redLight, border: '1px solid #F09595', color: S.red, borderRadius: 6, cursor: 'pointer' }}>
-                  Eliminar
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-
-        {/* Filtro de fechas para el resumen — no afecta los totales que se
-            ven en pantalla, solo lo que se imprime/descarga */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: '1.25rem', flexWrap: 'wrap', background: S.surface, border: `1px solid ${S.border}`, borderRadius: 8, padding: '8px 12px' }}>
-          <span style={{ fontSize: 11, color: S.muted, fontWeight: 600 }}>Resumen desde:</span>
-          {[
-            { label: '30 días', dias: 30 }, { label: '60 días', dias: 60 }, { label: '90 días', dias: 90 },
-          ].map(o => (
-            <button key={o.dias} onClick={() => {
-              const d = new Date(); d.setDate(d.getDate() - o.dias)
-              setFiltroResumenDesde(`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`)
-              setFiltroResumenHasta('')
-            }} style={{ padding: '4px 10px', fontSize: 11, background: S.bg, border: `1px solid ${S.border}`, color: S.text, borderRadius: 5, cursor: 'pointer' }}>
-              {o.label}
-            </button>
-          ))}
-          <input type="date" value={filtroResumenDesde} onChange={e => setFiltroResumenDesde(e.target.value)} style={{ padding: '4px 8px', fontSize: 11, border: `1px solid ${S.border}`, borderRadius: 5 }} />
-          <span style={{ fontSize: 11, color: S.muted }}>hasta</span>
-          <input type="date" value={filtroResumenHasta} onChange={e => setFiltroResumenHasta(e.target.value)} style={{ padding: '4px 8px', fontSize: 11, border: `1px solid ${S.border}`, borderRadius: 5 }} />
-          {(filtroResumenDesde || filtroResumenHasta) && (
-            <button onClick={() => { setFiltroResumenDesde(''); setFiltroResumenHasta('') }}
-              style={{ padding: '4px 10px', fontSize: 11, background: 'transparent', border: `1px solid ${S.border}`, color: S.muted, borderRadius: 5, cursor: 'pointer' }}>
-              ✕ Ver todo
-            </button>
-          )}
-        </div>
-
-        {/* Datos del contacto */}
-        {contactoData && (
-          <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 10, padding: '1.25rem', marginBottom: '1.25rem' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '1rem', fontSize: 13 }}>
-              {contactoData.telefono && <div><div style={{ fontSize: 10, color: S.muted, textTransform: 'uppercase', marginBottom: 3 }}>Teléfono</div><div>{contactoData.telefono}</div></div>}
-              {contactoData.email && <div><div style={{ fontSize: 10, color: S.muted, textTransform: 'uppercase', marginBottom: 3 }}>Email</div><div>{contactoData.email}</div></div>}
-              {contactoData.cuit && <div><div style={{ fontSize: 10, color: S.muted, textTransform: 'uppercase', marginBottom: 3 }}>CUIT</div><div style={{ fontFamily: 'monospace' }}>{contactoData.cuit}</div></div>}
-              {contactoData.banco && <div><div style={{ fontSize: 10, color: S.muted, textTransform: 'uppercase', marginBottom: 3 }}>Banco</div><div>{contactoData.banco}</div></div>}
-              {contactoData.localidad && <div><div style={{ fontSize: 10, color: S.muted, textTransform: 'uppercase', marginBottom: 3 }}>Localidad</div><div>{contactoData.localidad}</div></div>}
-              {contactoData.iva && <div><div style={{ fontSize: 10, color: S.muted, textTransform: 'uppercase', marginBottom: 3 }}>Condición IVA</div><div>{contactoData.iva}</div></div>}
-              {contactoData.cbu && <div><div style={{ fontSize: 10, color: S.muted, textTransform: 'uppercase', marginBottom: 3 }}>CBU</div><div style={{ fontFamily: 'monospace' }}>{contactoData.cbu}</div></div>}
-            </div>
-          </div>
-        )}
-
-        {/* Saldo neto */}
-        {(() => {
-          const anticiposDeEste = anticiposContactos.filter(a => a.contacto?.trim() === nombre?.trim() && a.monto_disponible > 0)
-          const totalAnticipoDisponible = anticiposDeEste.reduce((s, a) => s + a.monto_disponible, 0)
-          return (
-            <div style={{ display: 'grid', gridTemplateColumns: totalAnticipoDisponible > 0 ? 'repeat(4, 1fr)' : 'repeat(3, 1fr)', gap: 10, marginBottom: '1.5rem' }}>
-              <div style={{ background: S.greenLight, border: '1px solid #97C459', borderRadius: 8, padding: '1rem' }}>
-                <div style={{ fontSize: 11, color: S.green, textTransform: 'uppercase', marginBottom: 5, fontWeight: 600 }}>Ventas (te pagan)</div>
-                <div style={{ fontSize: 18, fontWeight: 700, fontFamily: 'monospace', color: S.green }}>${(totalVentas/1000000).toFixed(2)}M</div>
-                <div style={{ fontSize: 12, color: S.green, marginTop: 3 }}>Cobrado: ${(cobradoVentas/1000000).toFixed(2)}M</div>
-                {pendienteVentas > 0 && <div style={{ fontSize: 12, color: S.amber, marginTop: 2 }}>Pendiente: ${(pendienteVentas/1000000).toFixed(2)}M</div>}
-              </div>
-              <div style={{ background: S.redLight, border: '1px solid #F09595', borderRadius: 8, padding: '1rem' }}>
-                <div style={{ fontSize: 11, color: S.red, textTransform: 'uppercase', marginBottom: 5, fontWeight: 600 }}>Compras (les pagás)</div>
-                <div style={{ fontSize: 18, fontWeight: 700, fontFamily: 'monospace', color: S.red }}>-${(totalCompras/1000000).toFixed(2)}M</div>
-                <div style={{ fontSize: 12, color: S.green, marginTop: 3 }}>Pagado: ${(pagadoCompras/1000000).toFixed(2)}M</div>
-                {pendienteCompras > 0 && <div style={{ fontSize: 12, color: S.red, marginTop: 2 }}>Pendiente: -${(pendienteCompras/1000000).toFixed(2)}M</div>}
-              </div>
-              {totalAnticipoDisponible > 0 && (
-                <div style={{ background: S.accentLight, border: `1px solid ${S.accent}`, borderRadius: 8, padding: '1rem' }}>
-                  <div style={{ fontSize: 11, color: S.accent, textTransform: 'uppercase', marginBottom: 5, fontWeight: 600 }}>🎟️ Anticipo disponible</div>
-                  <div style={{ fontSize: 18, fontWeight: 700, fontFamily: 'monospace', color: S.accent }}>${(totalAnticipoDisponible/1000000).toFixed(2)}M</div>
-                  <div style={{ fontSize: 12, color: S.muted, marginTop: 3 }}>a favor, para futuras comisiones</div>
-                </div>
-              )}
-              <div style={{ background: saldoNeto >= 0 ? S.accentLight : S.redLight, border: `1px solid ${saldoNeto >= 0 ? S.accent : '#F09595'}`, borderRadius: 8, padding: '1rem' }}>
-                <div style={{ fontSize: 11, color: saldoNeto >= 0 ? S.accent : S.red, textTransform: 'uppercase', marginBottom: 5, fontWeight: 600 }}>Saldo neto</div>
-                <div style={{ fontSize: 22, fontWeight: 700, fontFamily: 'monospace', color: saldoNeto >= 0 ? S.accent : S.red }}>
-                  {saldoNeto >= 0 ? '+' : ''}{(saldoNeto/1000000).toFixed(2)}M
-                </div>
-                <div style={{ fontSize: 12, color: S.muted, marginTop: 3 }}>{saldoNeto >= 0 ? 'te deben' : 'les debés'}</div>
-              </div>
-            </div>
-          )
-        })()}
-
-        {/* Tabs ficha */}
-        <div style={{ display: 'flex', borderBottom: `1px solid ${S.border}`, marginBottom: '1.25rem' }}>
-          {[
-            { key: 'oficial', label: 'Cuenta corriente' },
-            ...(puedeVerParalelo ? [{ key: 'paralela', label: 'Caja 2' }] : []),
-            { key: 'pendientes', label: `Remitos pendientes${(remitosSinPrecio.length + gastosPendientes.length) > 0 ? ` (${remitosSinPrecio.length + gastosPendientes.length})` : ''}` },
-            { key: 'retiro', label: `Pendiente de retiro${insumosPendRetiro.length > 0 ? ` (${insumosPendRetiro.length})` : ''}` },
-            { key: 'mercaderia', label: `Mercadería entregada${mercaderiaEntregada.length > 0 ? ` (${mercaderiaEntregada.length})` : ''}` },
-          ].map(t => (
-            <button key={t.key} onClick={() => setTabFicha(t.key)}
-              style={{ padding: '9px 20px', fontSize: 13, fontWeight: tabFicha === t.key ? 600 : 500, cursor: 'pointer',
-                color: tabFicha === t.key ? (t.key === 'paralela' ? '#3D1A6B' : t.key === 'pendientes' ? S.amber : t.key === 'retiro' ? '#1E5C8A' : t.key === 'mercaderia' ? S.green : S.accent) : S.muted,
-                background: 'transparent', border: 'none',
-                borderBottom: tabFicha === t.key ? `2px solid ${t.key === 'paralela' ? '#9F8ED4' : t.key === 'pendientes' ? '#EF9F27' : t.key === 'retiro' ? '#5DA9D6' : t.key === 'mercaderia' ? '#97C459' : S.accent}` : '2px solid transparent',
-                marginBottom: -1, fontFamily: "'IBM Plex Sans', sans-serif" }}>
-              {t.label}
-            </button>
-          ))}
-        </div>
-
-        {/* Pestaña: remitos pendientes de precio */}
-        {tabFicha === 'pendientes' && (
-          <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 10, padding: '1.25rem' }}>
-            {remitosSinPrecio.length === 0 && gastosPendientes.length === 0 ? (
-              <div style={{ fontSize: 13, color: S.hint, textAlign: 'center', padding: '1.5rem' }}>No hay remitos pendientes de precio con este contacto.</div>
-            ) : (
-              <>
-                <div style={{ fontSize: 12, color: S.muted, marginBottom: 10 }}>
-                  Todavía no tienen precio cargado o no están pagados — no suman al saldo hasta que se completen.
-                </div>
-                {remitosSinPrecio.map((r, i) => (
-                  <div key={'ci' + i} style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 12px', background: S.amberLight, border: '1px solid #EF9F27', borderRadius: 6, marginBottom: 6, fontSize: 13, color: S.amber }}>
-                    <span><strong>{r.desc}</strong> · {r.cant?.toLocaleString('es-AR')}{r.unidad ? ' ' + r.unidad : ''}</span>
-                    <span>{r.fecha ? new Date(r.fecha + 'T12:00:00').toLocaleDateString('es-AR') : '—'}</span>
-                  </div>
-                ))}
-                {gastosPendientes.map((g, i) => (
-                  <div key={'gg' + i} style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 12px', background: S.amberLight, border: '1px solid #EF9F27', borderRadius: 6, marginBottom: 6, fontSize: 13, color: S.amber }}>
-                    <span><strong>{g.desc}</strong> · {g.actividad || 'Gasto general'} · {g.monto != null ? `$${g.monto.toLocaleString('es-AR')}` : 'monto a definir'}</span>
-                    <span>{g.fecha ? new Date(g.fecha + 'T12:00:00').toLocaleDateString('es-AR') : '—'}</span>
-                  </div>
-                ))}
-              </>
-            )}
-          </div>
-        )}
-
-        {/* Pestaña: insumos pagados/cargados pero no retirados todavía */}
-        {tabFicha === 'retiro' && (
-          <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 10, padding: '1.25rem' }}>
-            {insumosPendRetiro.length === 0 ? (
-              <div style={{ fontSize: 13, color: S.hint, textAlign: 'center', padding: '1.5rem' }}>No hay insumos pendientes de retiro con este contacto.</div>
-            ) : (
-              <>
-                <div style={{ fontSize: 12, color: S.muted, marginBottom: 10 }}>
-                  Ya están cargados (y puede que ya pagados), pero todavía no se retiraron físicamente — por eso no suman al stock hasta que los marques como retirados.
-                </div>
-                {insumosPendRetiro.map((r, i) => {
-                  const restante = (r.cant || 0) - (r.cantidadRetirada || 0)
-                  const historialEste = retirosInsumosLog.filter(rl => rl.compra_insumo_id === r.id)
-                  const expandido = verHistorialRetiro === r.id
-                  return (
-                  <div key={i} style={{ background: '#F0EAFB', border: '1px solid #9F8ED4', borderRadius: 6, marginBottom: 6, overflow: 'hidden' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 12px', fontSize: 13 }}>
-                    <div>
-                      <div style={{ color: '#3D1A6B', fontWeight: 600 }}>{r.desc} · {r.cant?.toLocaleString('es-AR')}{r.unidad ? ' ' + r.unidad : ''}</div>
-                      <div style={{ color: S.muted, fontSize: 11, marginTop: 2 }}>
-                        {r.fecha ? new Date(r.fecha + 'T12:00:00').toLocaleDateString('es-AR') : '—'}{r.total ? ` · $${r.total.toLocaleString('es-AR')}` : ' · sin precio todavía'}
-                        {(r.cantidadRetirada || 0) > 0 && (
-                          <>
-                            {` · ya retirado: ${r.cantidadRetirada.toLocaleString('es-AR')}`}
-                            {historialEste.length > 0 && (
-                              <span onClick={() => setVerHistorialRetiro(expandido ? null : r.id)} style={{ marginLeft: 6, color: '#3D1A6B', textDecoration: 'underline', cursor: 'pointer' }}>
-                                ({historialEste.length} retiro{historialEste.length !== 1 ? 's' : ''} — {expandido ? 'ocultar' : 'ver detalle'})
-                              </span>
-                            )}
-                          </>
-                        )}
-                      </div>
-                    </div>
-                    <button onClick={async () => {
-                      const respuesta = prompt(`¿Cuánto ${r.desc || 'del insumo'} se retiró ahora?\n\nQueda pendiente: ${restante.toLocaleString('es-AR')} ${r.unidad || ''}\n\nEscribí la cantidad (podés retirar menos que el total, o todo):`, '')
-                      if (respuesta === null) return
-                      const cant = parseFloat(respuesta.replace(',', '.'))
-                      if (!cant || cant <= 0) { alert('No se registró nada — hay que escribir un número mayor a 0.'); return }
-                      if (cant > restante + 0.01) { alert(`Solo queda ${restante.toLocaleString('es-AR')} ${r.unidad || ''} por retirar — no se puede retirar más de eso.`); return }
-                      const nroRemito = await pedirRemitoRetiro(supabase)
-                      if (nroRemito === null) return
-                      if (!confirm(`Confirmá: se van a sumar ${cant.toLocaleString('es-AR')} ${r.unidad || ''} de ${r.desc || 'insumo'} al stock (remito ${nroRemito}).\n\n¿Es correcto?`)) return
-                      const rpc = r.tipo === 'sanitario' ? 'incrementar_stock_sanitario' : r.tipo === 'agro' ? 'incrementar_stock_agro' : 'incrementar_stock_insumo'
-                      const { error: errRpc } = await supabase.rpc(rpc, { p_id: r.insumoId, p_delta: cant })
-                      if (errRpc) { alert('Error al sumar al stock: ' + errRpc.message); return }
-                      const nuevaCantidadRetirada = (r.cantidadRetirada || 0) + cant
-                      const completo = nuevaCantidadRetirada >= (r.cant || 0) - 0.01
-                      const { error: errCi } = await supabase.from('compras_insumos').update({ cantidad_retirada: nuevaCantidadRetirada, retirado: completo }).eq('id', r.id)
-                      if (errCi) { alert('El stock se actualizó, pero no se pudo guardar el retiro: ' + errCi.message); return }
-                      // Queda el registro de ESTE retiro puntual (fecha y cantidad) — antes
-                      // solo se actualizaba el acumulado, sin poder ver el historial de
-                      // cada retiro por separado.
-                      const hoyRetiro = new Date()
-                      const hoyRetiroStr = `${hoyRetiro.getFullYear()}-${String(hoyRetiro.getMonth()+1).padStart(2,'0')}-${String(hoyRetiro.getDate()).padStart(2,'0')}`
-                      await supabase.from('retiros_insumos_log').insert({ compra_insumo_id: r.id, fecha: hoyRetiroStr, cantidad: cant, numero_remito: nroRemito, registrado_por: usuario?.id })
-                      await cargar()
-                    }} style={{ padding: '6px 12px', fontSize: 12, fontWeight: 600, background: '#3D1A6B', border: 'none', color: '#fff', borderRadius: 6, cursor: 'pointer', whiteSpace: 'nowrap' }}>
-                      📦 {(r.cantidadRetirada || 0) > 0 ? 'Registrar más retiro' : 'Registrar retiro'}
-                    </button>
-                  </div>
-                  {expandido && historialEste.length > 0 && (
-                    <div style={{ background: '#fff', borderTop: '1px solid #9F8ED4', padding: '8px 12px' }}>
-                      {historialEste.map(h => (
-                        <div key={h.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: S.text, padding: '3px 0' }}>
-                          <span>
-                            {new Date(h.fecha + 'T12:00:00').toLocaleDateString('es-AR')}
-                            {' · '}
-                            <span onClick={async () => {
-                              const nro = prompt('Número de remito de este retiro:', h.numero_remito || '')
-                              if (nro === null) return
-                              const { error } = await supabase.from('retiros_insumos_log').update({ numero_remito: nro.trim() || null }).eq('id', h.id)
-                              if (error) { alert('No se pudo guardar: ' + error.message); return }
-                              await cargar()
-                            }} title="Tocá para cargar o corregir el número de remito"
-                              style={{ cursor: 'pointer', color: h.numero_remito ? S.text : S.accent, textDecoration: h.numero_remito ? 'none' : 'underline' }}>
-                              {h.numero_remito ? `Remito ${h.numero_remito}` : '+ cargar n° de remito'}
-                            </span>
-                          </span>
-                          <span style={{ fontFamily: 'monospace', fontWeight: 600 }}>{Number(h.cantidad).toLocaleString('es-AR')} {r.unidad || ''}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  </div>
-                )})}
-              </>
-            )}
-          </div>
-        )}
-
-        {/* Pestaña: mercadería entregada (cosechas en depósito con este contacto, sin vender) */}
-        {tabFicha === 'mercaderia' && (
-          <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 10, padding: '1.25rem' }}>
-            {mercaderiaEntregada.length === 0 ? (
-              <div style={{ fontSize: 13, color: S.hint, textAlign: 'center', padding: '1.5rem' }}>No hay mercadería entregada a este contacto sin vender todavía.</div>
-            ) : (
-              <>
-                <div style={{ fontSize: 12, color: S.muted, marginBottom: 10 }}>
-                  Cosechas que se entregaron acá (en depósito/acopio) y todavía no se vendieron — no es una deuda, es stock tuyo guardado en otro lado.
-                </div>
-                {mercaderiaEntregada.map((m, i) => (
-                  <div key={i} style={{ padding: '10px 12px', background: S.greenLight, border: '1px solid #97C459', borderRadius: 6, marginBottom: 6, fontSize: 13 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span style={{ color: S.green, fontWeight: 700 }}>{m.cultivo}</span>
-                      <span style={{ color: S.muted }}>{m.fecha ? new Date(m.fecha + 'T12:00:00').toLocaleDateString('es-AR') : '—'}</span>
-                    </div>
-                    <div style={{ color: S.green, marginTop: 3 }}>
-                      Pendiente de vender: <strong>{(m.kgPendiente / 1000).toLocaleString('es-AR')} tn</strong>
-                      {m.kgVendido > 0 && <span style={{ color: S.muted }}> (de {(m.kgTotales / 1000).toLocaleString('es-AR')} tn — ya vendiste {(m.kgVendido / 1000).toLocaleString('es-AR')} tn)</span>}
-                    </div>
-                  </div>
-                ))}
-              </>
-            )}
-          </div>
-        )}
-
-        {/* Cuenta corriente unificada */}
-        {tabFicha !== 'pendientes' && tabFicha !== 'retiro' && tabFicha !== 'mercaderia' && (() => {
-          const esParalela = tabFicha === 'paralela' && puedeVerParalelo
+    // Movimientos de la cuenta tal como se ven en pantalla. El PDF usa EXACTAMENTE
+    // esta misma función, así pantalla y PDF no pueden dar distinto.
+    const armarMovimientosPantalla = (esParalela) => {
           const movimientos = []
           // Orden dentro de un mismo día: por cuándo se cargó cada registro
           // (y, dentro de un registro, el cargo antes que sus pagos). Antes
@@ -1558,6 +1301,297 @@ export default function Contactos({ usuario }) {
             return { ...m, saldoAcum }
           })
           // Lo más viejo arriba y lo último abajo (dentro de un día, por orden de carga).
+      return { movConSaldo, saldoAcum }
+    }
+    armarMovimientosRef.current = { nombre, fn: armarMovimientosPantalla }
+    // El saldo de la tarjeta sale de la misma cuenta que la pantalla y el PDF
+    const saldoNetoFicha = armarMovimientosPantalla(false).saldoAcum + (puedeVerParalelo ? armarMovimientosPantalla(true).saldoAcum : 0)
+    return (
+      <div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: '1.5rem' }}>
+          <button onClick={() => setContactoSeleccionado(null)}
+            style={{ padding: '7px 14px', fontSize: 12, background: 'transparent', border: `1px solid ${S.border}`, color: S.muted, borderRadius: 6, cursor: 'pointer' }}>
+            ← Volver
+          </button>
+          <div>
+            <div style={{ fontSize: 20, fontWeight: 700 }}>{nombre}</div>
+            {(contactoData?.tipos?.length > 0 || contactoData?.tipo) && <div style={{ fontSize: 12, color: S.muted, textTransform: 'capitalize' }}>{(contactoData.tipos?.length > 0 ? contactoData.tipos : [contactoData.tipo]).map(t => t.replace(/_/g, ' ')).join(' · ')}</div>}
+          </div>
+          <div style={{ display: 'flex', gap: 8, marginLeft: 'auto' }}>
+            <button onClick={() => generarResumenCuenta(nombre)}
+              style={{ padding: '7px 14px', fontSize: 12, background: 'transparent', border: `1px solid ${S.border}`, color: S.text, borderRadius: 6, cursor: 'pointer' }}>
+              🖨️ Imprimir / Enviar resumen
+            </button>
+            <button onClick={() => descargarPDFResumen(nombre)}
+              style={{ padding: '7px 14px', fontSize: 12, background: S.accentLight, border: `1px solid ${S.accent}`, color: S.accent, borderRadius: 6, cursor: 'pointer' }}>
+              ⬇️ Descargar PDF
+            </button>
+            {contactoData && (
+              <>
+                <button onClick={async () => {
+                  await supabase.from('contactos').update({ cuenta_verificada: !contactoData.cuenta_verificada }).eq('id', contactoData.id)
+                  setContactos(prev => prev.map(c => c.id === contactoData.id ? { ...c, cuenta_verificada: !contactoData.cuenta_verificada } : c))
+                }} style={{ padding: '7px 14px', fontSize: 12, background: contactoData.cuenta_verificada ? S.greenLight : 'transparent', border: `1px solid ${contactoData.cuenta_verificada ? S.green : S.border}`, color: contactoData.cuenta_verificada ? S.green : S.muted, borderRadius: 6, cursor: 'pointer' }}>
+                  {contactoData.cuenta_verificada ? '✓ Cuenta revisada' : '○ Marcar como revisada'}
+                </button>
+                <button onClick={() => { const tiposDelContacto = contactoData.tipos && contactoData.tipos.length > 0 ? contactoData.tipos : (contactoData.tipo ? [contactoData.tipo] : []); const conocidos = tiposDelContacto.filter(t => TIPOS.includes(t)); const custom = tiposDelContacto.find(t => !TIPOS.includes(t)) || ''; setFormContacto({...contactoData, tipos: conocidos, tipo_otro: custom}); setContactoSeleccionado(null); setShowForm(true) }}
+                  style={{ padding: '7px 14px', fontSize: 12, background: S.accentLight, border: `1px solid ${S.accent}`, color: S.accent, borderRadius: 6, cursor: 'pointer' }}>
+                  Editar contacto
+                </button>
+                <button onClick={async () => { await eliminarContacto(contactoData.id); setContactoSeleccionado(null) }}
+                  style={{ padding: '7px 14px', fontSize: 12, background: S.redLight, border: '1px solid #F09595', color: S.red, borderRadius: 6, cursor: 'pointer' }}>
+                  Eliminar
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Filtro de fechas para el resumen — no afecta los totales que se
+            ven en pantalla, solo lo que se imprime/descarga */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: '1.25rem', flexWrap: 'wrap', background: S.surface, border: `1px solid ${S.border}`, borderRadius: 8, padding: '8px 12px' }}>
+          <span style={{ fontSize: 11, color: S.muted, fontWeight: 600 }}>Resumen desde:</span>
+          {[
+            { label: '30 días', dias: 30 }, { label: '60 días', dias: 60 }, { label: '90 días', dias: 90 },
+          ].map(o => (
+            <button key={o.dias} onClick={() => {
+              const d = new Date(); d.setDate(d.getDate() - o.dias)
+              setFiltroResumenDesde(`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`)
+              setFiltroResumenHasta('')
+            }} style={{ padding: '4px 10px', fontSize: 11, background: S.bg, border: `1px solid ${S.border}`, color: S.text, borderRadius: 5, cursor: 'pointer' }}>
+              {o.label}
+            </button>
+          ))}
+          <input type="date" value={filtroResumenDesde} onChange={e => setFiltroResumenDesde(e.target.value)} style={{ padding: '4px 8px', fontSize: 11, border: `1px solid ${S.border}`, borderRadius: 5 }} />
+          <span style={{ fontSize: 11, color: S.muted }}>hasta</span>
+          <input type="date" value={filtroResumenHasta} onChange={e => setFiltroResumenHasta(e.target.value)} style={{ padding: '4px 8px', fontSize: 11, border: `1px solid ${S.border}`, borderRadius: 5 }} />
+          {(filtroResumenDesde || filtroResumenHasta) && (
+            <button onClick={() => { setFiltroResumenDesde(''); setFiltroResumenHasta('') }}
+              style={{ padding: '4px 10px', fontSize: 11, background: 'transparent', border: `1px solid ${S.border}`, color: S.muted, borderRadius: 5, cursor: 'pointer' }}>
+              ✕ Ver todo
+            </button>
+          )}
+        </div>
+
+        {/* Datos del contacto */}
+        {contactoData && (
+          <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 10, padding: '1.25rem', marginBottom: '1.25rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '1rem', fontSize: 13 }}>
+              {contactoData.telefono && <div><div style={{ fontSize: 10, color: S.muted, textTransform: 'uppercase', marginBottom: 3 }}>Teléfono</div><div>{contactoData.telefono}</div></div>}
+              {contactoData.email && <div><div style={{ fontSize: 10, color: S.muted, textTransform: 'uppercase', marginBottom: 3 }}>Email</div><div>{contactoData.email}</div></div>}
+              {contactoData.cuit && <div><div style={{ fontSize: 10, color: S.muted, textTransform: 'uppercase', marginBottom: 3 }}>CUIT</div><div style={{ fontFamily: 'monospace' }}>{contactoData.cuit}</div></div>}
+              {contactoData.banco && <div><div style={{ fontSize: 10, color: S.muted, textTransform: 'uppercase', marginBottom: 3 }}>Banco</div><div>{contactoData.banco}</div></div>}
+              {contactoData.localidad && <div><div style={{ fontSize: 10, color: S.muted, textTransform: 'uppercase', marginBottom: 3 }}>Localidad</div><div>{contactoData.localidad}</div></div>}
+              {contactoData.iva && <div><div style={{ fontSize: 10, color: S.muted, textTransform: 'uppercase', marginBottom: 3 }}>Condición IVA</div><div>{contactoData.iva}</div></div>}
+              {contactoData.cbu && <div><div style={{ fontSize: 10, color: S.muted, textTransform: 'uppercase', marginBottom: 3 }}>CBU</div><div style={{ fontFamily: 'monospace' }}>{contactoData.cbu}</div></div>}
+            </div>
+          </div>
+        )}
+
+        {/* Saldo neto */}
+        {(() => {
+          const anticiposDeEste = anticiposContactos.filter(a => a.contacto?.trim() === nombre?.trim() && a.monto_disponible > 0)
+          const totalAnticipoDisponible = anticiposDeEste.reduce((s, a) => s + a.monto_disponible, 0)
+          return (
+            <div style={{ display: 'grid', gridTemplateColumns: totalAnticipoDisponible > 0 ? 'repeat(4, 1fr)' : 'repeat(3, 1fr)', gap: 10, marginBottom: '1.5rem' }}>
+              <div style={{ background: S.greenLight, border: '1px solid #97C459', borderRadius: 8, padding: '1rem' }}>
+                <div style={{ fontSize: 11, color: S.green, textTransform: 'uppercase', marginBottom: 5, fontWeight: 600 }}>Ventas (te pagan)</div>
+                <div style={{ fontSize: 18, fontWeight: 700, fontFamily: 'monospace', color: S.green }}>${(totalVentas/1000000).toFixed(2)}M</div>
+                <div style={{ fontSize: 12, color: S.green, marginTop: 3 }}>Cobrado: ${(cobradoVentas/1000000).toFixed(2)}M</div>
+                {pendienteVentas > 0 && <div style={{ fontSize: 12, color: S.amber, marginTop: 2 }}>Pendiente: ${(pendienteVentas/1000000).toFixed(2)}M</div>}
+              </div>
+              <div style={{ background: S.redLight, border: '1px solid #F09595', borderRadius: 8, padding: '1rem' }}>
+                <div style={{ fontSize: 11, color: S.red, textTransform: 'uppercase', marginBottom: 5, fontWeight: 600 }}>Compras (les pagás)</div>
+                <div style={{ fontSize: 18, fontWeight: 700, fontFamily: 'monospace', color: S.red }}>-${(totalCompras/1000000).toFixed(2)}M</div>
+                <div style={{ fontSize: 12, color: S.green, marginTop: 3 }}>Pagado: ${(pagadoCompras/1000000).toFixed(2)}M</div>
+                {pendienteCompras > 0 && <div style={{ fontSize: 12, color: S.red, marginTop: 2 }}>Pendiente: -${(pendienteCompras/1000000).toFixed(2)}M</div>}
+              </div>
+              {totalAnticipoDisponible > 0 && (
+                <div style={{ background: S.accentLight, border: `1px solid ${S.accent}`, borderRadius: 8, padding: '1rem' }}>
+                  <div style={{ fontSize: 11, color: S.accent, textTransform: 'uppercase', marginBottom: 5, fontWeight: 600 }}>🎟️ Anticipo disponible</div>
+                  <div style={{ fontSize: 18, fontWeight: 700, fontFamily: 'monospace', color: S.accent }}>${(totalAnticipoDisponible/1000000).toFixed(2)}M</div>
+                  <div style={{ fontSize: 12, color: S.muted, marginTop: 3 }}>a favor, para futuras comisiones</div>
+                </div>
+              )}
+              <div style={{ background: saldoNetoFicha >= 0 ? S.accentLight : S.redLight, border: `1px solid ${saldoNetoFicha >= 0 ? S.accent : '#F09595'}`, borderRadius: 8, padding: '1rem' }}>
+                <div style={{ fontSize: 11, color: saldoNetoFicha >= 0 ? S.accent : S.red, textTransform: 'uppercase', marginBottom: 5, fontWeight: 600 }}>Saldo neto</div>
+                <div style={{ fontSize: 22, fontWeight: 700, fontFamily: 'monospace', color: saldoNetoFicha >= 0 ? S.accent : S.red }}>
+                  {saldoNetoFicha >= 0 ? '+' : ''}{(saldoNetoFicha/1000000).toFixed(2)}M
+                </div>
+                <div style={{ fontSize: 12, color: S.muted, marginTop: 3 }}>{saldoNetoFicha >= 0 ? 'te deben' : 'les debés'}</div>
+              </div>
+            </div>
+          )
+        })()}
+
+        {/* Tabs ficha */}
+        <div style={{ display: 'flex', borderBottom: `1px solid ${S.border}`, marginBottom: '1.25rem' }}>
+          {[
+            { key: 'oficial', label: 'Cuenta corriente' },
+            ...(puedeVerParalelo ? [{ key: 'paralela', label: 'Caja 2' }] : []),
+            { key: 'pendientes', label: `Remitos pendientes${(remitosSinPrecio.length + gastosPendientes.length) > 0 ? ` (${remitosSinPrecio.length + gastosPendientes.length})` : ''}` },
+            { key: 'retiro', label: `Pendiente de retiro${insumosPendRetiro.length > 0 ? ` (${insumosPendRetiro.length})` : ''}` },
+            { key: 'mercaderia', label: `Mercadería entregada${mercaderiaEntregada.length > 0 ? ` (${mercaderiaEntregada.length})` : ''}` },
+          ].map(t => (
+            <button key={t.key} onClick={() => setTabFicha(t.key)}
+              style={{ padding: '9px 20px', fontSize: 13, fontWeight: tabFicha === t.key ? 600 : 500, cursor: 'pointer',
+                color: tabFicha === t.key ? (t.key === 'paralela' ? '#3D1A6B' : t.key === 'pendientes' ? S.amber : t.key === 'retiro' ? '#1E5C8A' : t.key === 'mercaderia' ? S.green : S.accent) : S.muted,
+                background: 'transparent', border: 'none',
+                borderBottom: tabFicha === t.key ? `2px solid ${t.key === 'paralela' ? '#9F8ED4' : t.key === 'pendientes' ? '#EF9F27' : t.key === 'retiro' ? '#5DA9D6' : t.key === 'mercaderia' ? '#97C459' : S.accent}` : '2px solid transparent',
+                marginBottom: -1, fontFamily: "'IBM Plex Sans', sans-serif" }}>
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Pestaña: remitos pendientes de precio */}
+        {tabFicha === 'pendientes' && (
+          <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 10, padding: '1.25rem' }}>
+            {remitosSinPrecio.length === 0 && gastosPendientes.length === 0 ? (
+              <div style={{ fontSize: 13, color: S.hint, textAlign: 'center', padding: '1.5rem' }}>No hay remitos pendientes de precio con este contacto.</div>
+            ) : (
+              <>
+                <div style={{ fontSize: 12, color: S.muted, marginBottom: 10 }}>
+                  Todavía no tienen precio cargado o no están pagados — no suman al saldo hasta que se completen.
+                </div>
+                {remitosSinPrecio.map((r, i) => (
+                  <div key={'ci' + i} style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 12px', background: S.amberLight, border: '1px solid #EF9F27', borderRadius: 6, marginBottom: 6, fontSize: 13, color: S.amber }}>
+                    <span><strong>{r.desc}</strong> · {r.cant?.toLocaleString('es-AR')}{r.unidad ? ' ' + r.unidad : ''}</span>
+                    <span>{r.fecha ? new Date(r.fecha + 'T12:00:00').toLocaleDateString('es-AR') : '—'}</span>
+                  </div>
+                ))}
+                {gastosPendientes.map((g, i) => (
+                  <div key={'gg' + i} style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 12px', background: S.amberLight, border: '1px solid #EF9F27', borderRadius: 6, marginBottom: 6, fontSize: 13, color: S.amber }}>
+                    <span><strong>{g.desc}</strong> · {g.actividad || 'Gasto general'} · {g.monto != null ? `$${g.monto.toLocaleString('es-AR')}` : 'monto a definir'}</span>
+                    <span>{g.fecha ? new Date(g.fecha + 'T12:00:00').toLocaleDateString('es-AR') : '—'}</span>
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Pestaña: insumos pagados/cargados pero no retirados todavía */}
+        {tabFicha === 'retiro' && (
+          <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 10, padding: '1.25rem' }}>
+            {insumosPendRetiro.length === 0 ? (
+              <div style={{ fontSize: 13, color: S.hint, textAlign: 'center', padding: '1.5rem' }}>No hay insumos pendientes de retiro con este contacto.</div>
+            ) : (
+              <>
+                <div style={{ fontSize: 12, color: S.muted, marginBottom: 10 }}>
+                  Ya están cargados (y puede que ya pagados), pero todavía no se retiraron físicamente — por eso no suman al stock hasta que los marques como retirados.
+                </div>
+                {insumosPendRetiro.map((r, i) => {
+                  const restante = (r.cant || 0) - (r.cantidadRetirada || 0)
+                  const historialEste = retirosInsumosLog.filter(rl => rl.compra_insumo_id === r.id)
+                  const expandido = verHistorialRetiro === r.id
+                  return (
+                  <div key={i} style={{ background: '#F0EAFB', border: '1px solid #9F8ED4', borderRadius: 6, marginBottom: 6, overflow: 'hidden' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 12px', fontSize: 13 }}>
+                    <div>
+                      <div style={{ color: '#3D1A6B', fontWeight: 600 }}>{r.desc} · {r.cant?.toLocaleString('es-AR')}{r.unidad ? ' ' + r.unidad : ''}</div>
+                      <div style={{ color: S.muted, fontSize: 11, marginTop: 2 }}>
+                        {r.fecha ? new Date(r.fecha + 'T12:00:00').toLocaleDateString('es-AR') : '—'}{r.total ? ` · $${r.total.toLocaleString('es-AR')}` : ' · sin precio todavía'}
+                        {(r.cantidadRetirada || 0) > 0 && (
+                          <>
+                            {` · ya retirado: ${r.cantidadRetirada.toLocaleString('es-AR')}`}
+                            {historialEste.length > 0 && (
+                              <span onClick={() => setVerHistorialRetiro(expandido ? null : r.id)} style={{ marginLeft: 6, color: '#3D1A6B', textDecoration: 'underline', cursor: 'pointer' }}>
+                                ({historialEste.length} retiro{historialEste.length !== 1 ? 's' : ''} — {expandido ? 'ocultar' : 'ver detalle'})
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <button onClick={async () => {
+                      const respuesta = prompt(`¿Cuánto ${r.desc || 'del insumo'} se retiró ahora?\n\nQueda pendiente: ${restante.toLocaleString('es-AR')} ${r.unidad || ''}\n\nEscribí la cantidad (podés retirar menos que el total, o todo):`, '')
+                      if (respuesta === null) return
+                      const cant = parseFloat(respuesta.replace(',', '.'))
+                      if (!cant || cant <= 0) { alert('No se registró nada — hay que escribir un número mayor a 0.'); return }
+                      if (cant > restante + 0.01) { alert(`Solo queda ${restante.toLocaleString('es-AR')} ${r.unidad || ''} por retirar — no se puede retirar más de eso.`); return }
+                      const nroRemito = await pedirRemitoRetiro(supabase)
+                      if (nroRemito === null) return
+                      if (!confirm(`Confirmá: se van a sumar ${cant.toLocaleString('es-AR')} ${r.unidad || ''} de ${r.desc || 'insumo'} al stock (remito ${nroRemito}).\n\n¿Es correcto?`)) return
+                      const rpc = r.tipo === 'sanitario' ? 'incrementar_stock_sanitario' : r.tipo === 'agro' ? 'incrementar_stock_agro' : 'incrementar_stock_insumo'
+                      const { error: errRpc } = await supabase.rpc(rpc, { p_id: r.insumoId, p_delta: cant })
+                      if (errRpc) { alert('Error al sumar al stock: ' + errRpc.message); return }
+                      const nuevaCantidadRetirada = (r.cantidadRetirada || 0) + cant
+                      const completo = nuevaCantidadRetirada >= (r.cant || 0) - 0.01
+                      const { error: errCi } = await supabase.from('compras_insumos').update({ cantidad_retirada: nuevaCantidadRetirada, retirado: completo }).eq('id', r.id)
+                      if (errCi) { alert('El stock se actualizó, pero no se pudo guardar el retiro: ' + errCi.message); return }
+                      // Queda el registro de ESTE retiro puntual (fecha y cantidad) — antes
+                      // solo se actualizaba el acumulado, sin poder ver el historial de
+                      // cada retiro por separado.
+                      const hoyRetiro = new Date()
+                      const hoyRetiroStr = `${hoyRetiro.getFullYear()}-${String(hoyRetiro.getMonth()+1).padStart(2,'0')}-${String(hoyRetiro.getDate()).padStart(2,'0')}`
+                      await supabase.from('retiros_insumos_log').insert({ compra_insumo_id: r.id, fecha: hoyRetiroStr, cantidad: cant, numero_remito: nroRemito, registrado_por: usuario?.id })
+                      await cargar()
+                    }} style={{ padding: '6px 12px', fontSize: 12, fontWeight: 600, background: '#3D1A6B', border: 'none', color: '#fff', borderRadius: 6, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                      📦 {(r.cantidadRetirada || 0) > 0 ? 'Registrar más retiro' : 'Registrar retiro'}
+                    </button>
+                  </div>
+                  {expandido && historialEste.length > 0 && (
+                    <div style={{ background: '#fff', borderTop: '1px solid #9F8ED4', padding: '8px 12px' }}>
+                      {historialEste.map(h => (
+                        <div key={h.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: S.text, padding: '3px 0' }}>
+                          <span>
+                            {new Date(h.fecha + 'T12:00:00').toLocaleDateString('es-AR')}
+                            {' · '}
+                            <span onClick={async () => {
+                              const nro = prompt('Número de remito de este retiro:', h.numero_remito || '')
+                              if (nro === null) return
+                              const { error } = await supabase.from('retiros_insumos_log').update({ numero_remito: nro.trim() || null }).eq('id', h.id)
+                              if (error) { alert('No se pudo guardar: ' + error.message); return }
+                              await cargar()
+                            }} title="Tocá para cargar o corregir el número de remito"
+                              style={{ cursor: 'pointer', color: h.numero_remito ? S.text : S.accent, textDecoration: h.numero_remito ? 'none' : 'underline' }}>
+                              {h.numero_remito ? `Remito ${h.numero_remito}` : '+ cargar n° de remito'}
+                            </span>
+                          </span>
+                          <span style={{ fontFamily: 'monospace', fontWeight: 600 }}>{Number(h.cantidad).toLocaleString('es-AR')} {r.unidad || ''}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  </div>
+                )})}
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Pestaña: mercadería entregada (cosechas en depósito con este contacto, sin vender) */}
+        {tabFicha === 'mercaderia' && (
+          <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 10, padding: '1.25rem' }}>
+            {mercaderiaEntregada.length === 0 ? (
+              <div style={{ fontSize: 13, color: S.hint, textAlign: 'center', padding: '1.5rem' }}>No hay mercadería entregada a este contacto sin vender todavía.</div>
+            ) : (
+              <>
+                <div style={{ fontSize: 12, color: S.muted, marginBottom: 10 }}>
+                  Cosechas que se entregaron acá (en depósito/acopio) y todavía no se vendieron — no es una deuda, es stock tuyo guardado en otro lado.
+                </div>
+                {mercaderiaEntregada.map((m, i) => (
+                  <div key={i} style={{ padding: '10px 12px', background: S.greenLight, border: '1px solid #97C459', borderRadius: 6, marginBottom: 6, fontSize: 13 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: S.green, fontWeight: 700 }}>{m.cultivo}</span>
+                      <span style={{ color: S.muted }}>{m.fecha ? new Date(m.fecha + 'T12:00:00').toLocaleDateString('es-AR') : '—'}</span>
+                    </div>
+                    <div style={{ color: S.green, marginTop: 3 }}>
+                      Pendiente de vender: <strong>{(m.kgPendiente / 1000).toLocaleString('es-AR')} tn</strong>
+                      {m.kgVendido > 0 && <span style={{ color: S.muted }}> (de {(m.kgTotales / 1000).toLocaleString('es-AR')} tn — ya vendiste {(m.kgVendido / 1000).toLocaleString('es-AR')} tn)</span>}
+                    </div>
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Cuenta corriente unificada */}
+        {tabFicha !== 'pendientes' && tabFicha !== 'retiro' && tabFicha !== 'mercaderia' && (() => {
+          const esParalela = tabFicha === 'paralela' && puedeVerParalelo
+          const { movConSaldo, saldoAcum } = armarMovimientosPantalla(esParalela)
           const filasVista = movConSaldo
 
           const colNegro = '#3D1A6B'
