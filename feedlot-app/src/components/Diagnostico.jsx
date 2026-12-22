@@ -55,7 +55,11 @@ async function chequearPagosSinCaja() {
       // es la misma empresa, así que nunca mueven caja. No es un error.
       const prov = t.proveedorCol ? String(row[t.proveedorCol] || '') : ''
       if (/ramonda\s*hnos/i.test(prov)) continue
+      // Órdenes con maquinaria propia (servicio interno de Servicios a Agricultura):
+      // es un cargo entre actividades de la misma empresa, nunca mueve caja.
+      if (t.tabla === 'ordenes_trabajo' && (row.es_propia || row.usa_maquinaria_servicios)) continue
       const tieneCaja = row.caja_oficial_id || row.caja_paralela_id
+        || (row.caja_oficial_ids || []).length || (row.caja_paralela_ids || []).length || (row.cheque_emitido_ids || []).length
       // pagos_detalle normalmente es una lista de pagos, pero los bonos en
       // animales (Personal) guardan un objeto { origen: 'bono_personal', venta_id }:
       // se pagan con hacienda y no mueven caja, así que no son un error.
