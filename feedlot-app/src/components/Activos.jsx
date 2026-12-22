@@ -758,7 +758,8 @@ export default function Activos({ usuario }) {
               <Card>
                 <div style={{ fontSize: 13, fontWeight: 600, marginBottom: '1rem' }}>Proyección de retiros proporcionales — {filtroAnio}</div>
                 <div style={{ fontSize: 12, color: S.muted, marginBottom: '1rem' }}>
-                  Basado en el socio que más retiró en proporción a sus acciones. Total de referencia: ${(maxRatio * 100).toLocaleString('es-AR', { maximumFractionDigits: 0 })} por 1% de acciones.
+                  Toma como referencia al socio que más retiró en proporción a sus acciones: <b>${maxRatio.toLocaleString('es-AR', { maximumFractionDigits: 0 })} por cada 1% de acciones</b>.
+                  Si todos los socios retiraran en esa misma proporción, el total retirado en el año sería <b>${(maxRatio * 100).toLocaleString('es-AR', { maximumFractionDigits: 0 })}</b>. No es el valor de la empresa ni de las acciones.
                 </div>
                 <div style={{ border: `1px solid ${S.border}`, borderRadius: 8, overflow: 'hidden' }}>
                   <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
