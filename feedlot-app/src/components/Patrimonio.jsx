@@ -29,7 +29,7 @@ function calcularTotales(d, ajustes) {
 
 // Gráfico simple de la evolución del patrimonio neto (SVG, sin librerías)
 function GraficoPatrimonio({ S, historial, enUsd, composicion, fm }) {
-  const puntos = historial.map(h => ({ fecha: h.fecha, v: enUsd ? (h.cotizacion_dolar ? h.patrimonio / h.cotizacion_dolar : null) : h.patrimonio })).filter(p => p.v != null)
+  const puntos = historial.map(h => ({ fecha: h.fecha, aprox: !!h.detalle?.reconstruido, v: enUsd ? (h.cotizacion_dolar ? h.patrimonio / h.cotizacion_dolar : null) : h.patrimonio })).filter(p => p.v != null)
   if (puntos.length < 2) {
     // Mientras no hay historia, se muestra cómo está compuesto hoy el patrimonio
     const COLORES = ['#1A3D6B', '#3B7DD8', '#7FB3F0', '#2E8B57', '#8BC34A', '#C8873A', '#E0B070', '#9C8F6B', '#8E6CEF', '#5BC0DE', '#B5C99A', '#D9A400']
@@ -65,18 +65,19 @@ function GraficoPatrimonio({ S, historial, enUsd, composicion, fm }) {
   const y = v => pt + (1 - (v - lo) / (hi - lo)) * (H - pt - pb)
   const fmtEje = v => enUsd ? `US$ ${(v / 1000).toFixed(0)}k` : `$${(v / 1e6).toFixed(0)}M`
   const ticks = [0, 0.5, 1].map(f => lo + f * (hi - lo))
-  const linea = puntos.map((p, i) => `${i ? 'L' : 'M'}${x(p.fecha).toFixed(1)},${y(p.v).toFixed(1)}`).join(' ')
   const ult = puntos[puntos.length - 1], pri = puntos[0]
   const varPct = pri.v ? (ult.v - pri.v) / Math.abs(pri.v) * 100 : null
   return (
     <div>
       <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
         {ticks.map((t, i) => <g key={i}><line x1={pl} x2={W - pr} y1={y(t)} y2={y(t)} stroke={S.border} /><text x={pl - 6} y={y(t) + 4} fontSize="10" textAnchor="end" fill={S.muted}>{fmtEje(t)}</text></g>)}
-        <path d={linea} fill="none" stroke={S.accent} strokeWidth="2.5" />
-        {puntos.map(p => <circle key={p.fecha} cx={x(p.fecha)} cy={y(p.v)} r="3" fill={S.accent}><title>{`${new Date(p.fecha + 'T12:00:00').toLocaleDateString('es-AR')}: ${fmtEje(p.v)}`}</title></circle>)}
+        {puntos.slice(1).map((p, i) => { const a = puntos[i]; return <line key={p.fecha} x1={x(a.fecha)} y1={y(a.v)} x2={x(p.fecha)} y2={y(p.v)} stroke={S.accent} strokeWidth="2.5" strokeDasharray={a.aprox || p.aprox ? '6 5' : undefined} opacity={a.aprox || p.aprox ? 0.6 : 1} /> })}
+        {puntos.map(p => <circle key={p.fecha} cx={x(p.fecha)} cy={y(p.v)} r="4" fill={p.aprox ? '#fff' : S.accent} stroke={S.accent} strokeWidth="2"><title>{`${new Date(p.fecha + 'T12:00:00').toLocaleDateString('es-AR')}: ${fmtEje(p.v)}${p.aprox ? ' (reconstruido, aproximado)' : ''}`}</title></circle>)}
+        {puntos.map(p => <text key={'t' + p.fecha} x={x(p.fecha)} y={y(p.v) - 9} fontSize="10" textAnchor="middle" fill={S.muted}>{fmtEje(p.v)}</text>)}
         <text x={pl} y={H - 8} fontSize="10" fill={S.muted}>{new Date(pri.fecha + 'T12:00:00').toLocaleDateString('es-AR')}</text>
         <text x={W - pr} y={H - 8} fontSize="10" fill={S.muted} textAnchor="end">{new Date(ult.fecha + 'T12:00:00').toLocaleDateString('es-AR')}</text>
       </svg>
+      {puntos.some(p => p.aprox) && <div style={{ fontSize: 11, color: S.muted }}>○ y línea punteada: fin de septiembre, octubre y noviembre reconstruidos en forma aproximada (hacienda y maíz por flujo; insumos y algunas deudas con el valor de hoy). ● línea llena: fotos reales del día.</div>}
       {varPct != null && <div style={{ fontSize: 12, color: varPct >= 0 ? S.green : S.red, fontWeight: 600 }}>{varPct >= 0 ? '▲' : '▼'} {Math.abs(varPct).toFixed(1)}% desde el {new Date(pri.fecha + 'T12:00:00').toLocaleDateString('es-AR')}{enUsd ? ' (en dólares, cada día con su cotización)' : ' (en pesos nominales; con inflación conviene mirarlo en USD)'}</div>}
     </div>
   )
@@ -208,7 +209,7 @@ export default function Patrimonio({ S, fm, cotiz, socios }) {
     const timer = setTimeout(async () => {
       const { error: errFoto } = await supabase.from('patrimonio_historial').upsert({ fecha: hoy, activos: Math.round(t.totA), pasivos: Math.round(t.totP), patrimonio: Math.round(t.totA - t.totP), cotizacion_dolar: cotiz || null, detalle: t.detalle, actualizado_en: new Date().toISOString() }, { onConflict: 'fecha' })
       if (errFoto) console.error('No se pudo guardar la foto del patrimonio', errFoto)
-      const { data } = await supabase.from('patrimonio_historial').select('fecha, activos, pasivos, patrimonio, cotizacion_dolar').order('fecha')
+      const { data } = await supabase.from('patrimonio_historial').select('fecha, activos, pasivos, patrimonio, cotizacion_dolar, detalle').order('fecha')
       setHistorial(data || [])
     }, 800)
     return () => clearTimeout(timer)
