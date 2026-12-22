@@ -27,6 +27,7 @@ export default function Patrimonio({ S, fm, cotiz, socios }) {
       { data: cred }, { data: lotes }, { data: pcomp }, { data: ventas }, { data: pvent },
       { data: compras }, { data: ordenes }, { data: fletes }, { data: cheq }, { data: cfg },
       { data: ing60 }, { data: ven60 },
+      { data: cos }, { data: vgr }, { data: cam }, { data: cfgPrec },
     ] = await Promise.all([
       supabase.from('activos').select('valor_actual, estado'),
       supabase.from('corrales').select('animales, rol'),
@@ -45,6 +46,10 @@ export default function Patrimonio({ S, fm, cotiz, socios }) {
       supabase.from('configuracion').select('valor').eq('clave', 'patrimonio_ajustes').maybeSingle(),
       supabase.from('lotes').select('cantidad, kg_bascula, monto_total_con_iva, es_prueba').gte('fecha_ingreso', hace60),
       supabase.from('ventas').select('cantidad, kg_neto, total, es_prueba').gte('creado_en', hace60),
+      supabase.from('cosechas').select('cultivo, campana_id, kg_totales'),
+      supabase.from('ventas_granos').select('cultivo, campana_id, kg, precio_tn, comprador, fecha').order('fecha', { ascending: false }),
+      supabase.from('camiones_granos').select('cultivo, campana_id, kg_final, destino_tipo, destino_detalle'),
+      supabase.from('configuracion').select('valor').eq('clave', 'precios_ref_granos').maybeSingle(),
     ])
     const num = v => parseFloat(v) || 0
     const sum = (arr, f) => (arr || []).reduce((t, x) => t + f(x), 0)
@@ -80,7 +85,26 @@ export default function Patrimonio({ S, fm, cotiz, socios }) {
       return t + Math.max(num(l.monto_total_con_iva) - pagado, 0)
     }, 0)
 
+    // Granos de Agricultura sin vender: cosechado − vendido (incluye traspasos
+    // al feedlot) − guardado para semilla, por cultivo y campaña. Se valúan a
+    // la pizarra de referencia cargada (US$/tn) o, si no hay, al último precio
+    // vendido a terceros; en los dos casos menos 10% de gastos de comercialización.
+    let preciosRef = {}
+    try { preciosRef = JSON.parse(cfgPrec?.valor || '{}') } catch { /* nada */ }
+    const disp = {}
+    ;(cos || []).forEach(c => { const k = `${c.cultivo}|${c.campana_id}`; disp[k] = (disp[k] || 0) + num(c.kg_totales) })
+    ;(vgr || []).forEach(v => { const k = `${v.cultivo}|${v.campana_id}`; if (k in disp) disp[k] -= num(v.kg) })
+    ;(cam || []).filter(c => c.destino_tipo === 'otro' && /semilla/i.test(c.destino_detalle || '')).forEach(c => { const k = `${c.cultivo}|${c.campana_id}`; if (k in disp) disp[k] -= num(c.kg_final) })
+    const granos = Object.entries(disp).filter(([, kg]) => kg > 500).map(([k, kg]) => {
+      const cultivo = k.split('|')[0]
+      const ref = num(preciosRef[cultivo]) * (cotiz || 0)
+      const ult = (vgr || []).find(v => v.cultivo === cultivo && !/ramonda/i.test(v.comprador || '') && num(v.precio_tn) > 0)
+      const precioTn = (ref || num(ult?.precio_tn)) * 0.9
+      return { cultivo, tn: kg / 1000, precioTn, fuente: ref ? 'pizarra de referencia' : ult ? 'última venta' : 'sin precio', valor: kg / 1000 * precioTn }
+    })
+
     setD({
+      granos,
       activosFijos: sum((act || []).filter(a => a.estado === 'activo'), a => num(a.valor_actual)),
       hacienda, cabezas, pesoProm, precioProm,
       alimentos: sum((alim || []).filter(s => num(s.cantidad_kg) > 0), s => num(s.cantidad_kg) * num(s.precio_referencia)),
@@ -111,6 +135,7 @@ export default function Patrimonio({ S, fm, cotiz, socios }) {
     { label: 'Maquinaria, herramientas e instalaciones', val: d.activosFijos, nota: 'valor actual cargado en Activos' },
     { label: 'Hacienda', val: d.hacienda, nota: `${d.cabezas} cab × ${Math.round(d.pesoProm)} kg × ${fm(d.precioProm)}/kg (promedios de compras y ventas de los últimos 60 días)` },
     { label: 'Alimentos en stock', val: d.alimentos, nota: `stock × precio de referencia · maíz seco ${fm(d.maizSeco)}` },
+    { label: 'Granos sin vender (Agricultura)', val: d.granos.reduce((t, g) => t + g.valor, 0), nota: d.granos.length ? d.granos.map(g => `${g.cultivo} ${g.tn.toLocaleString('es-AR', { maximumFractionDigits: 1 })} t × ${fm(g.precioTn)}/t (${g.fuente} −10%)`).join(' · ') : 'no hay granos sin vender' },
     { label: 'Insumos agrícolas', val: d.insumosAgro, nota: 'stock × precio de referencia' },
     { label: 'Sanidad', val: d.sanidad, nota: 'stock × precio de referencia' },
     { label: 'Ventas de hacienda a cobrar', val: d.aCobrar, nota: 'facturado menos cobrado' },
