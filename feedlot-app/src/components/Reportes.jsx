@@ -754,6 +754,26 @@ export default function Reportes({ usuario }) {
   const gdpPromReal = totalPares > 0 ? paresCaravana.reduce((s, p) => s + p.gdpIndividual, 0) / totalPares : null
   const gdpOrdenadosCarav = [...paresCaravana].map(p => p.gdpIndividual).sort((a, b) => a - b)
   const gdpMedianaReal = gdpOrdenadosCarav.length > 0 ? gdpOrdenadosCarav[Math.floor(gdpOrdenadosCarav.length / 2)] : null
+  // Conversión REAL: materia seca que comió cada animal durante su estadía
+  // real (ingreso → venta leídos por caravana) ÷ kilos que ganó. La comida se
+  // carga por corral, así que el consumo por cabeza de cada día sale del
+  // promedio del feedlot de ese mes (kg MS ÷ existencia ÷ días). Solo entran
+  // los animales con al menos el 80% de su estadía cubierta por datos de raciones.
+  const msCabDiaMes = (mesesGDP || []).filter(m => m.kgAlimentoMS && m.existenciaPromedio > 0 && m.dias > 0 && m.fechaInicio).map(m => {
+    const ini = new Date(m.fechaInicio)
+    return { ini, fin: new Date(ini.getTime() + m.dias * 86400000), ms: m.kgAlimentoMS / (m.existenciaPromedio * m.dias) }
+  })
+  let msTotReal = 0, kgTotReal = 0, paresConv = 0
+  paresCaravana.forEach(p => {
+    if (!(p.aumentoPeso > 0) || !p.fechaIngreso || !p.fechaVenta) return
+    const a = new Date(p.fechaIngreso + 'T12:00:00'), b = new Date(p.fechaVenta + 'T12:00:00')
+    let ms = 0, diasCub = 0
+    msCabDiaMes.forEach(m => { const d = (Math.min(b, m.fin) - Math.max(a, m.ini)) / 86400000; if (d > 0) { ms += m.ms * d; diasCub += d } })
+    if (diasCub < p.dias * 0.8 || diasCub <= 0) return
+    msTotReal += ms * p.dias / diasCub; kgTotReal += p.aumentoPeso; paresConv++
+  })
+  const conversionReal = kgTotReal > 0 ? msTotReal / kgTotReal : null
+  const msCabDiaReal = paresConv > 0 && permanenciaPromReal ? msTotReal / paresCaravana.filter(p => p.aumentoPeso > 0).reduce((t, p) => t + p.dias, 0) : null
   const porProcedenciaCarav = {}
   paresCaravana.forEach(p => {
     const key = p.procedencia || 'Sin dato'
@@ -1161,10 +1181,10 @@ export default function Reportes({ usuario }) {
     : null
 
   const TABS = [
-    { key: 'gdp', label: 'GDP y conversión' },
+    { key: 'gdp', label: '📊 GDP estimado' },
     { key: 'costos', label: 'Costos' },
     { key: 'rentabilidad', label: 'Rentabilidad' },
-    { key: 'caravanas', label: '📡 Caravanas' },
+    { key: 'caravanas', label: '📏 GDP real (caravanas)' },
   ]
 
   return (
@@ -1228,7 +1248,11 @@ export default function Reportes({ usuario }) {
       {/* ── GDP Y CONVERSIÓN ── */}
       {tab === 'gdp' && (
         <div>
-          <SectionHeader title="GDP y conversión" sub="Ganancia diaria de peso · basado en ventas reales e historial de raciones" />
+          <SectionHeader title="GDP y conversión — ESTIMADO" sub="Calculado por flujo: entradas, ventas y existencia del feedlot · no se mide animal por animal" />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, background: '#FFF7E0', border: '1px solid #E8C25A', borderRadius: 8, padding: '8px 12px', marginBottom: '1rem', fontSize: 12, color: '#7A5A00' }}>
+            <span style={{ fontWeight: 800, letterSpacing: '.05em', padding: '2px 8px', borderRadius: 4, background: '#E8C25A', color: '#fff', fontSize: 11 }}>ESTIMADO</span>
+            <span>Estos números salen de cuántos animales entran, cuántos salen y con qué peso. Los datos medidos con caravana están en la pestaña <b>📏 GDP real (caravanas)</b>.</span>
+          </div>
           <div style={{ fontSize: 11, color: S.muted, marginBottom: '.85rem', marginTop: -8 }}>
             La conversión usa el % de materia seca real de cada insumo (editable en Alimentación → Fórmulas de mixer → Ingredientes).
           </div>
@@ -2184,10 +2208,13 @@ export default function Reportes({ usuario }) {
           blanco y la pestaña Caravanas no mostraba nada. */}
       {tab === 'caravanas' && (
         <div>
-          <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 4 }}>📡 Permanencia y GDP reales, por caravana electrónica</div>
+          <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 6 }}>📏 Permanencia, GDP y conversión — REAL</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, background: S.greenLight, border: `1px solid ${S.green}`, borderRadius: 8, padding: '8px 12px', marginBottom: '0.75rem', fontSize: 12, color: S.green }}>
+            <span style={{ fontWeight: 800, letterSpacing: '.05em', padding: '2px 8px', borderRadius: 4, background: S.green, color: '#fff', fontSize: 11 }}>REAL</span>
+            <span>Medido animal por animal con la caravana electrónica: mismo animal pesado al entrar y al salir.</span>
+          </div>
           <div style={{ fontSize: 12, color: S.muted, marginBottom: '1.5rem' }}>
-            Medido animal por animal (ingreso → venta), no estimado por flujo — se arma solo cuando el mismo número de
-            caravana aparece en una lectura de ingreso y una de venta. El peso de venta se desbasta con el mismo % que se cargó en esa venta.
+            Se arma solo cuando el mismo número de caravana aparece en una lectura de ingreso y una de venta. El peso de venta se desbasta con el mismo % que se cargó en esa venta.
           </div>
 
           {coberturaVentas.length > 0 && (
@@ -2231,13 +2258,16 @@ export default function Reportes({ usuario }) {
             </div>
           ) : (
             <>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10, marginBottom: '1.5rem' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10, marginBottom: '1.5rem' }}>
                 <Stat label="Animales con par completo" val={totalPares} sub={`${lecturasIngresoSinPar} ingresos y ${lecturasVentaSinPar} ventas todavía sin su par`} />
                 <Stat label="Permanencia real promedio" val={permanenciaPromReal !== null ? `${Math.round(permanenciaPromReal)} días` : '—'}
-                  sub={permanenciaPromedio ? `estimada por flujo: ${Math.round(permanenciaPromedio)} días` : 'sin estimación para comparar'} color={S.accent} />
+                  sub="días entre el ingreso y la venta de cada animal" color={S.accent} />
                 <Stat label="GDP real promedio" val={gdpPromReal !== null ? `${gdpPromReal.toFixed(2)} kg/día` : '—'}
-                  sub={gdpEstimado ? `estimado por flujo: ${gdpEstimado.toFixed(2)} kg/día` : 'sin estimación para comparar'} color={S.green} />
+                  sub="kg ganados ÷ días, animal por animal" color={S.green} />
                 <Stat label="GDP real — mediana" val={gdpMedianaReal !== null ? `${gdpMedianaReal.toFixed(2)} kg/día` : '—'} sub="la mitad de los animales está arriba, la mitad abajo" />
+                <Stat label="Conversión real" val={conversionReal !== null ? conversionReal.toFixed(2) : '—'}
+                  sub={conversionReal !== null ? `kg MS / kg ganado · ${paresConv} animales${msCabDiaReal ? ` · ${msCabDiaReal.toFixed(1)} kg MS/cab/d` : ''}` : 'faltan datos de raciones para esas estadías'}
+                  color={conversionReal === null ? undefined : conversionReal <= 7 ? S.green : conversionReal <= 9 ? S.amber : S.red} />
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem', marginBottom: '1.5rem' }}>
