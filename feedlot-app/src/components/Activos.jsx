@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import Patrimonio from './Patrimonio'
+import Indicadores from './Indicadores'
 import { supabase } from '../supabase'
 import { hoyLocal, fechaLocal } from '../shared/dateUtils'
 import { Loader } from './UI'
@@ -312,6 +313,7 @@ export default function Activos({ usuario }) {
     { key: 'activos', label: 'Activos' },
     { key: 'socios', label: 'Socios y retiros' },
     { key: 'patrimonio', label: '🏦 Patrimonio' },
+    { key: 'indicadores', label: '📊 Indicadores' },
   ]
 
   return (
@@ -339,6 +341,7 @@ export default function Activos({ usuario }) {
         ))}
       </div>
 
+      {tab === 'indicadores' && <Indicadores S={S} fm={fm} cotiz={cotizacionDolar} />}
       {tab === 'patrimonio' && <Patrimonio S={S} fm={fm} cotiz={cotizacionDolar} socios={SOCIOS} />}
 
       {/* ── ACTIVOS ── */}

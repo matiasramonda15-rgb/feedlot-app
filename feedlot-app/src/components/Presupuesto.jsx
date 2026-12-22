@@ -613,6 +613,23 @@ export default function Presupuesto() {
     setHacienda(h => ({ ...h, fijado }))
   }
 
+  // Liquidez para Administración → Indicadores: saldo de hoy y lo comprometido
+  // (cobros y pagos con fecha) del resto de este mes y los 2 siguientes.
+  const resumenLiquidez = loading || !modelo ? null : JSON.stringify({
+    saldoHoy: Math.round(modelo.saldoHoy || 0),
+    meses: columnas.filter(c => c.proy).slice(0, 3).map(c => {
+      const suma = (tipo, campo) => Math.round(modelo.filas.filter(f => f.tipo === tipo).reduce((t, f) => t + (f.manual[c.id] != null ? (campo === 'comp' ? f.manual[c.id] : 0) : campo === 'comp' ? (f.real[c.id] || 0) + (f.auto[c.id] || 0) : (f.estim[c.id] || 0)), 0))
+      return { label: c.label + (c.sub ? ` (${c.sub})` : ''), mk: c.mk, ingresos: suma('ingreso', 'comp'), egresos: suma('egreso', 'comp'), ingresosEstim: suma('ingreso', 'estim'), egresosEstim: suma('egreso', 'estim') }
+    }),
+  })
+  useEffect(() => {
+    if (!resumenLiquidez) return
+    const t = setTimeout(() => {
+      supabase.from('configuracion').upsert({ clave: 'liquidez_presupuesto', valor: JSON.stringify({ ...JSON.parse(resumenLiquidez), fecha: new Date().toISOString() }) }, { onConflict: 'clave' })
+    }, 1500)
+    return () => clearTimeout(t)
+  }, [resumenLiquidez])
+
   if (loading) return <Loader />
   if (error) return <div style={{ padding: 20, color: S.red }}>Error al cargar el presupuesto: {error}</div>
 

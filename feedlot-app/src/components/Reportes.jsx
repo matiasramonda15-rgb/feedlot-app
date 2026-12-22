@@ -1170,6 +1170,23 @@ export default function Reportes({ usuario }) {
     setDolarHoy(cotiz)
   }
 
+  // Resumen de resultados para Administración → Indicadores (se guarda cuando
+  // cambia, así esa pantalla no tiene que repetir todos estos cálculos).
+  const resumenResultados = loading ? null : JSON.stringify({
+    desde: inicioAnual, meses: mesesDelAnio.length,
+    anual: Object.fromEntries(actividadesComparativa.map(a => [a.key, { ingreso: Math.round(a.anual.ingreso || 0), costo: Math.round(a.anual.costoTotal || 0), resultado: Math.round(a.anual.resultado || 0) }])),
+    mensual: [...new Set(actividadesComparativa.flatMap(a => (a.mensual || []).map(m => m.mes)))].filter(m => m && m >= INICIO_DATOS_COMPLETOS).sort().map(mes => ({
+      mes, ...Object.fromEntries(actividadesComparativa.map(a => [a.key, Math.round((a.mensual || []).find(m => m.mes === mes)?.resultado || 0)])),
+    })),
+  })
+  useEffect(() => {
+    if (!resumenResultados) return
+    const t = setTimeout(() => {
+      supabase.from('configuracion').upsert({ clave: 'resultados_reportes', valor: JSON.stringify({ ...JSON.parse(resumenResultados), fecha: new Date().toISOString() }) }, { onConflict: 'clave' })
+    }, 1500)
+    return () => clearTimeout(t)
+  }, [resumenResultados])
+
   if (loading) return <Loader />
 
   const corralesActivos = corrales.filter(c => c.rol !== 'libre')
