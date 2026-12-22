@@ -1183,6 +1183,7 @@ export default function Reportes({ usuario }) {
     if (!resumenResultados) return
     const t = setTimeout(() => {
       supabase.from('configuracion').upsert({ clave: 'resultados_reportes', valor: JSON.stringify({ ...JSON.parse(resumenResultados), fecha: new Date().toISOString() }) }, { onConflict: 'clave' })
+        .then(({ error }) => { if (error) console.error('No se guardó resultados_reportes:', error.message) })
     }, 1500)
     return () => clearTimeout(t)
   }, [resumenResultados])

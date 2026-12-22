@@ -626,6 +626,7 @@ export default function Presupuesto() {
     if (!resumenLiquidez) return
     const t = setTimeout(() => {
       supabase.from('configuracion').upsert({ clave: 'liquidez_presupuesto', valor: JSON.stringify({ ...JSON.parse(resumenLiquidez), fecha: new Date().toISOString() }) }, { onConflict: 'clave' })
+        .then(({ error }) => { if (error) console.error('No se guardó liquidez_presupuesto:', error.message) })
     }, 1500)
     return () => clearTimeout(t)
   }, [resumenLiquidez])
