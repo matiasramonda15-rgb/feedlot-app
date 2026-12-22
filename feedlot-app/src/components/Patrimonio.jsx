@@ -11,17 +11,17 @@ import { supabase } from '../supabase'
 // bancos, otros) se carga a mano abajo y queda guardado en configuración.
 // ─────────────────────────────────────────────────────────────────────────────
 
-const AJUSTES_INIT = { cultivos: '', campos: '', caja: '', otros_activos: '', otros_pasivos: '' }
+const AJUSTES_INIT = { cultivos: '', campos_empresa: '', campos: '', caja: '', otros_activos: '', otros_pasivos: '' }
 
 const numAj = (ajustes, k) => parseFloat(String(ajustes?.[k] || '').replace(/\./g, '').replace(',', '.')) || 0
 function calcularTotales(d, ajustes) {
   const granos = (d.granos || []).reduce((t, g) => t + g.valor, 0)
   const detalle = {
     activos_fijos: d.activosFijos, hacienda: d.hacienda, alimentos: d.alimentos, granos, insumos_agro: d.insumosAgro, sanidad: d.sanidad,
-    a_cobrar: d.aCobrar, cheques: d.cheques, cultivos: numAj(ajustes, 'cultivos'), campos: numAj(ajustes, 'campos'), caja: numAj(ajustes, 'caja'), otros_activos: numAj(ajustes, 'otros_activos'),
+    a_cobrar: d.aCobrar, cheques: d.cheques, cultivos: numAj(ajustes, 'cultivos'), campos_empresa: numAj(ajustes, 'campos_empresa'), campos: numAj(ajustes, 'campos'), caja: numAj(ajustes, 'caja'), otros_activos: numAj(ajustes, 'otros_activos'),
     creditos: d.creditos, hacienda_a_pagar: d.haciendaAPagar, insumos_a_pagar: d.insumosAPagar, servicios_a_pagar: d.serviciosAPagar, otros_pasivos: numAj(ajustes, 'otros_pasivos'),
   }
-  const totA = ['activos_fijos', 'hacienda', 'alimentos', 'granos', 'insumos_agro', 'sanidad', 'a_cobrar', 'cheques', 'cultivos', 'campos', 'caja', 'otros_activos'].reduce((t, k) => t + (detalle[k] || 0), 0)
+  const totA = ['activos_fijos', 'hacienda', 'alimentos', 'granos', 'insumos_agro', 'sanidad', 'a_cobrar', 'cheques', 'cultivos', 'campos_empresa', 'caja', 'otros_activos'].reduce((t, k) => t + (detalle[k] || 0), 0)
   const totP = ['creditos', 'hacienda_a_pagar', 'insumos_a_pagar', 'servicios_a_pagar', 'otros_pasivos'].reduce((t, k) => t + (detalle[k] || 0), 0)
   Object.keys(detalle).forEach(k => { detalle[k] = Math.round(detalle[k] || 0) })
   return { totA, totP, detalle }
@@ -214,7 +214,7 @@ export default function Patrimonio({ S, fm, cotiz, socios }) {
     }, 800)
     return () => clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [d, ajustes.cultivos, ajustes.campos, ajustes.caja, ajustes.otros_activos, ajustes.otros_pasivos])
+  }, [d, ajustes.cultivos, ajustes.campos_empresa, ajustes.campos, ajustes.caja, ajustes.otros_activos, ajustes.otros_pasivos])
 
   if (!d) return <div style={{ fontSize: 13, color: S.hint, padding: '1rem 0' }}>Calculando patrimonio…</div>
 
@@ -229,7 +229,7 @@ export default function Patrimonio({ S, fm, cotiz, socios }) {
     { label: 'Ventas de hacienda a cobrar', val: d.aCobrar, nota: 'facturado menos cobrado' },
     { label: 'Cheques de terceros en cartera', val: d.cheques },
     { label: 'Cultivos implantados', val: aj('cultivos'), nota: 'a mano (abajo)' },
-    { label: 'Campos propios', val: aj('campos'), nota: 'a mano (abajo)' },
+    { label: 'Campos a nombre de la empresa', val: aj('campos_empresa'), nota: 'a mano (abajo)' },
     { label: 'Caja y bancos', val: aj('caja'), nota: 'a mano (abajo)' },
     { label: 'Otros activos', val: aj('otros_activos'), nota: 'a mano (abajo)' },
   ]
@@ -304,6 +304,16 @@ export default function Patrimonio({ S, fm, cotiz, socios }) {
         </table>
       </div>
 
+      {aj('campos') > 0 && (
+        <div style={{ background: '#F6F1E7', border: '1px dashed #C8B28A', borderRadius: 10, padding: '0.9rem 1rem', marginBottom: '1.25rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 13 }}>🏡 Fuera de la empresa: campos de la familia</div>
+            <div style={{ fontSize: 11, color: S.muted, maxWidth: 560 }}>Escriturados a nombre de los hijos con usufructo de los padres, comprados con retiros de socios. No son de Ramonda Hnos S.A., así que no suman al patrimonio ni al valor de la acción.</div>
+          </div>
+          <div style={{ fontSize: 20, fontWeight: 700, fontFamily: 'monospace', color: '#8A6D3B' }}>{fm(aj('campos'))}</div>
+        </div>
+      )}
+
       <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 10, padding: '1rem', marginBottom: '1.25rem' }}>
         <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 8 }}>📈 Evolución del patrimonio neto</div>
         <GraficoPatrimonio S={S} fm={fm} historial={historial} enUsd={String(fm(1)).startsWith('US$')} composicion={{ activos, pasivos }} />
@@ -313,7 +323,7 @@ export default function Patrimonio({ S, fm, cotiz, socios }) {
         <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 4 }}>Lo que el sistema no sabe (cargar a mano, en pesos)</div>
         <div style={{ fontSize: 11, color: S.muted, marginBottom: 10 }}>Queda guardado para todos los usuarios. Dejá vacío lo que no corresponda.</div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 }}>
-          {[['cultivos', 'Cultivos implantados (a costo)'], ['campos', 'Campos propios'], ['caja', 'Caja y bancos'], ['otros_activos', 'Otros activos'], ['otros_pasivos', 'Otros pasivos (impuestos, etc.)']].map(([k, l]) => (
+          {[['cultivos', 'Cultivos implantados (a costo)'], ['campos_empresa', 'Campos a nombre de la empresa'], ['campos', 'Campos de la familia (NO suman)'], ['caja', 'Caja y bancos'], ['otros_activos', 'Otros activos'], ['otros_pasivos', 'Otros pasivos (impuestos, etc.)']].map(([k, l]) => (
             <div key={k}>
               <div style={{ fontSize: 11, color: S.muted, marginBottom: 3 }}>{l}</div>
               <input type="number" value={ajustes[k]} onChange={e => setAjustes({ ...ajustes, [k]: e.target.value })} placeholder="0" style={inp} />
