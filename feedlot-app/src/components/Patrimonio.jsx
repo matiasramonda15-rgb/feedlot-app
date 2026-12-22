@@ -28,10 +28,33 @@ function calcularTotales(d, ajustes) {
 }
 
 // Gráfico simple de la evolución del patrimonio neto (SVG, sin librerías)
-function GraficoPatrimonio({ S, historial, enUsd }) {
+function GraficoPatrimonio({ S, historial, enUsd, composicion, fm }) {
   const puntos = historial.map(h => ({ fecha: h.fecha, v: enUsd ? (h.cotizacion_dolar ? h.patrimonio / h.cotizacion_dolar : null) : h.patrimonio })).filter(p => p.v != null)
   if (puntos.length < 2) {
-    return <div style={{ fontSize: 12, color: S.muted, padding: '0.5rem 0' }}>La evolución se arma sola: cada día que alguien abre esta pestaña queda guardada la foto del patrimonio. Con dos o más días ya aparece el gráfico{puntos.length === 1 ? ' (hoy quedó guardada la primera)' : ''}.</div>
+    // Mientras no hay historia, se muestra cómo está compuesto hoy el patrimonio
+    const COLORES = ['#1A3D6B', '#3B7DD8', '#7FB3F0', '#2E8B57', '#8BC34A', '#C8873A', '#E0B070', '#9C8F6B', '#8E6CEF', '#5BC0DE', '#B5C99A', '#D9A400']
+    const act = (composicion?.activos || []).filter(x => x.val > 0)
+    const pas = (composicion?.pasivos || []).filter(x => x.val > 0)
+    const totA = act.reduce((t, x) => t + x.val, 0), totP = pas.reduce((t, x) => t + x.val, 0)
+    const barra = (items, total, colores) => (
+      <div style={{ display: 'flex', height: 26, borderRadius: 6, overflow: 'hidden', width: `${Math.max(total / (totA || 1) * 100, 2)}%` }}>
+        {items.map((x, i) => <div key={x.label} title={`${x.label}: ${fm(x.val)}`} style={{ width: `${x.val / total * 100}%`, background: colores[i % colores.length] }} />)}
+      </div>
+    )
+    return (
+      <div>
+        {totA > 0 && <>
+          <div style={{ fontSize: 11, color: S.muted, marginBottom: 3 }}>Lo que tiene · {fm(totA)}</div>
+          {barra(act, totA, COLORES)}
+          <div style={{ fontSize: 11, color: S.muted, margin: '8px 0 3px' }}>Lo que debe · {fm(totP)}</div>
+          {barra(pas, totP || 1, ['#7A1A1A', '#B03A3A', '#D9534F', '#F09595', '#F5C6C6'])}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 12px', fontSize: 11, marginTop: 8 }}>
+            {act.map((x, i) => <span key={x.label}><span style={{ display: 'inline-block', width: 9, height: 9, borderRadius: 2, background: COLORES[i % COLORES.length], marginRight: 4 }} />{x.label} {Math.round(x.val / totA * 100)}%</span>)}
+          </div>
+        </>}
+        <div style={{ fontSize: 12, color: S.muted, marginTop: 10 }}>La línea de evolución se arma sola: cada día que alguien abre esta pestaña queda guardada la foto del patrimonio{puntos.length === 1 ? ' (la de hoy ya está guardada)' : ''}. Desde mañana ya aparece el gráfico de cómo varía.</div>
+      </div>
+    )
   }
   const W = 640, H = 200, pl = 70, pr = 12, pt = 12, pb = 28
   const t0 = new Date(puntos[0].fecha).getTime(), t1 = new Date(puntos[puntos.length - 1].fecha).getTime()
@@ -183,7 +206,8 @@ export default function Patrimonio({ S, fm, cotiz, socios }) {
     const t = calcularTotales(d, ajustes)
     const hoy = new Date().toLocaleDateString('en-CA')
     const timer = setTimeout(async () => {
-      await supabase.from('patrimonio_historial').upsert({ fecha: hoy, activos: Math.round(t.totA), pasivos: Math.round(t.totP), patrimonio: Math.round(t.totA - t.totP), cotizacion_dolar: cotiz || null, detalle: t.detalle, actualizado_en: new Date().toISOString() }, { onConflict: 'fecha' })
+      const { error: errFoto } = await supabase.from('patrimonio_historial').upsert({ fecha: hoy, activos: Math.round(t.totA), pasivos: Math.round(t.totP), patrimonio: Math.round(t.totA - t.totP), cotizacion_dolar: cotiz || null, detalle: t.detalle, actualizado_en: new Date().toISOString() }, { onConflict: 'fecha' })
+      if (errFoto) console.error('No se pudo guardar la foto del patrimonio', errFoto)
       const { data } = await supabase.from('patrimonio_historial').select('fecha, activos, pasivos, patrimonio, cotizacion_dolar').order('fecha')
       setHistorial(data || [])
     }, 800)
@@ -281,7 +305,7 @@ export default function Patrimonio({ S, fm, cotiz, socios }) {
 
       <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 10, padding: '1rem', marginBottom: '1.25rem' }}>
         <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 8 }}>📈 Evolución del patrimonio neto</div>
-        <GraficoPatrimonio S={S} historial={historial} enUsd={String(fm(1)).startsWith('US$')} />
+        <GraficoPatrimonio S={S} fm={fm} historial={historial} enUsd={String(fm(1)).startsWith('US$')} composicion={{ activos, pasivos }} />
       </div>
 
       <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 10, padding: '1rem', marginBottom: '1rem' }}>
