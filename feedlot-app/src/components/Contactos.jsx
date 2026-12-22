@@ -486,9 +486,13 @@ export default function Contactos({ usuario }) {
     // el historial de Soto "desaparecía": esto es lo que lo estaba
     // cortando. Ahora no se excluye nada por fecha de corte — el ajuste ya
     // se suma solo, como el primer movimiento.)
-    movs.sort((a, b) => a.esApertura ? -1 : b.esApertura ? 1 : (a.fecha || '').localeCompare(b.fecha || ''))
+    // Mismo criterio que la pantalla: con fecha de corte, el saldo de apertura
+    // resume todo lo anterior, así que los movimientos de antes del corte no
+    // se suman de nuevo (antes el PDF los sumaba y daba distinto).
+    const movsVis = data.fechaCorte ? movs.filter(m => m.esApertura || (m.fecha && m.fecha >= data.fechaCorte)) : movs
+    movsVis.sort((a, b) => a.esApertura ? -1 : b.esApertura ? 1 : (a.fecha || '').localeCompare(b.fecha || ''))
     let saldoAcum = 0
-    const movsConSaldo = movs.map(m => { saldoAcum += (m.credito || 0) - (m.debito || 0); return { ...m, saldoAcum } })
+    const movsConSaldo = movsVis.map(m => { saldoAcum += (m.credito || 0) - (m.debito || 0); return { ...m, saldoAcum } })
     // Filtro de rango de fechas para el resumen (opcional) — todo lo de
     // antes del "desde" se resume en un solo renglón de "Saldo anterior",
     // para no tener que mandar el historial completo pero sin perder la
