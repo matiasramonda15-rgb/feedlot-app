@@ -132,12 +132,16 @@ export default function Creditos({ usuario }) {
     // Si es en dólares, el "monto_total" en pesos se va armando a medida que
     // se pagan las cuotas (recién ahí se sabe cuánto salió cada una) — no
     // hay un total fijo de antemano como en un crédito en pesos.
-    const nuevoMontoTotal = credito.es_dolares ? (credito.monto_total || 0) + monto : credito.monto_total
-    const totalCuotas = credito.cant_cuotas || pagos.length || 1
-    const yaTerminado = credito.es_dolares ? cuotasPagadas >= totalCuotas : totalPagado >= credito.monto_total
+    // En pesos, el saldo es la suma de las cuotas que faltan (no el total
+    // original menos lo pagado): con los intereses una cuota puede salir más
+    // cara que lo estimado, y el crédito se daba por cancelado antes de tiempo.
+    const cuotasQueFaltan = pagos.filter(p => p.id !== cuota.id && p.estado !== 'pagado')
+    const saldoPesos = Math.round(cuotasQueFaltan.reduce((a, p) => a + (p.monto || 0), 0) * 100) / 100
+    const nuevoMontoTotal = credito.es_dolares ? (credito.monto_total || 0) + monto : Math.round((totalPagado + saldoPesos) * 100) / 100
+    const yaTerminado = cuotasQueFaltan.length === 0
     const { error: errCredito } = await supabase.from('creditos').update({
       monto_total: nuevoMontoTotal,
-      saldo_pendiente: credito.es_dolares ? 0 : Math.max(0, credito.monto_total - totalPagado),
+      saldo_pendiente: credito.es_dolares ? 0 : saldoPesos,
       cuotas_pagadas: cuotasPagadas,
       estado: yaTerminado ? 'cancelado' : 'activo',
     }).eq('id', credito.id)
