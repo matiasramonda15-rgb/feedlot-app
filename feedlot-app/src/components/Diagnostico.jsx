@@ -56,8 +56,16 @@ async function chequearPagosSinCaja() {
       const prov = t.proveedorCol ? String(row[t.proveedorCol] || '') : ''
       if (/ramonda\s*hnos/i.test(prov)) continue
       const tieneCaja = row.caja_oficial_id || row.caja_paralela_id
-      const esCanje = (row.pagos_detalle || []).some(p => p.tipo === 'canje') || row.pagos_detalle === null && row.forma_pago === 'canje'
-      const noAfectaCaja = row.no_afecta_caja === true
+      // pagos_detalle normalmente es una lista de pagos, pero los bonos en
+      // animales (Personal) guardan un objeto { origen: 'bono_personal', venta_id }:
+      // se pagan con hacienda y no mueven caja, así que no son un error.
+      if (row.pagos_detalle?.origen === 'bono_personal') continue
+      const detalle = Array.isArray(row.pagos_detalle) ? row.pagos_detalle : []
+      const esCanje = detalle.some(p => p?.tipo === 'canje') || row.pagos_detalle === null && row.forma_pago === 'canje'
+      // Tampoco mueven caja: lo descontado de un anticipo (la plata salió al
+      // darlo), lo que sale de stock y los retiros en especie (hacienda).
+      const sinCajaPorForma = /^(anticipo|stock|en especie)/i.test(row.forma_pago || '')
+      const noAfectaCaja = row.no_afecta_caja === true || sinCajaPorForma
       if (!tieneCaja && !esCanje && !noAfectaCaja) {
         problemas.push({
           categoria: 'Pagado sin caja ni cheque',
