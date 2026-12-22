@@ -13,10 +13,57 @@ import { supabase } from '../supabase'
 
 const AJUSTES_INIT = { cultivos: '', campos: '', caja: '', otros_activos: '', otros_pasivos: '' }
 
+const numAj = (ajustes, k) => parseFloat(String(ajustes?.[k] || '').replace(/\./g, '').replace(',', '.')) || 0
+function calcularTotales(d, ajustes) {
+  const granos = (d.granos || []).reduce((t, g) => t + g.valor, 0)
+  const detalle = {
+    activos_fijos: d.activosFijos, hacienda: d.hacienda, alimentos: d.alimentos, granos, insumos_agro: d.insumosAgro, sanidad: d.sanidad,
+    a_cobrar: d.aCobrar, cheques: d.cheques, cultivos: numAj(ajustes, 'cultivos'), campos: numAj(ajustes, 'campos'), caja: numAj(ajustes, 'caja'), otros_activos: numAj(ajustes, 'otros_activos'),
+    creditos: d.creditos, hacienda_a_pagar: d.haciendaAPagar, insumos_a_pagar: d.insumosAPagar, servicios_a_pagar: d.serviciosAPagar, otros_pasivos: numAj(ajustes, 'otros_pasivos'),
+  }
+  const totA = ['activos_fijos', 'hacienda', 'alimentos', 'granos', 'insumos_agro', 'sanidad', 'a_cobrar', 'cheques', 'cultivos', 'campos', 'caja', 'otros_activos'].reduce((t, k) => t + (detalle[k] || 0), 0)
+  const totP = ['creditos', 'hacienda_a_pagar', 'insumos_a_pagar', 'servicios_a_pagar', 'otros_pasivos'].reduce((t, k) => t + (detalle[k] || 0), 0)
+  Object.keys(detalle).forEach(k => { detalle[k] = Math.round(detalle[k] || 0) })
+  return { totA, totP, detalle }
+}
+
+// Gráfico simple de la evolución del patrimonio neto (SVG, sin librerías)
+function GraficoPatrimonio({ S, historial, enUsd }) {
+  const puntos = historial.map(h => ({ fecha: h.fecha, v: enUsd ? (h.cotizacion_dolar ? h.patrimonio / h.cotizacion_dolar : null) : h.patrimonio })).filter(p => p.v != null)
+  if (puntos.length < 2) {
+    return <div style={{ fontSize: 12, color: S.muted, padding: '0.5rem 0' }}>La evolución se arma sola: cada día que alguien abre esta pestaña queda guardada la foto del patrimonio. Con dos o más días ya aparece el gráfico{puntos.length === 1 ? ' (hoy quedó guardada la primera)' : ''}.</div>
+  }
+  const W = 640, H = 200, pl = 70, pr = 12, pt = 12, pb = 28
+  const t0 = new Date(puntos[0].fecha).getTime(), t1 = new Date(puntos[puntos.length - 1].fecha).getTime()
+  const vals = puntos.map(p => p.v)
+  let lo = Math.min(...vals), hi = Math.max(...vals)
+  const pad = (hi - lo) * 0.1 || Math.abs(hi) * 0.05 || 1; lo -= pad; hi += pad
+  const x = f => pl + (t1 > t0 ? (new Date(f).getTime() - t0) / (t1 - t0) : 0.5) * (W - pl - pr)
+  const y = v => pt + (1 - (v - lo) / (hi - lo)) * (H - pt - pb)
+  const fmtEje = v => enUsd ? `US$ ${(v / 1000).toFixed(0)}k` : `$${(v / 1e6).toFixed(0)}M`
+  const ticks = [0, 0.5, 1].map(f => lo + f * (hi - lo))
+  const linea = puntos.map((p, i) => `${i ? 'L' : 'M'}${x(p.fecha).toFixed(1)},${y(p.v).toFixed(1)}`).join(' ')
+  const ult = puntos[puntos.length - 1], pri = puntos[0]
+  const varPct = pri.v ? (ult.v - pri.v) / Math.abs(pri.v) * 100 : null
+  return (
+    <div>
+      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
+        {ticks.map((t, i) => <g key={i}><line x1={pl} x2={W - pr} y1={y(t)} y2={y(t)} stroke={S.border} /><text x={pl - 6} y={y(t) + 4} fontSize="10" textAnchor="end" fill={S.muted}>{fmtEje(t)}</text></g>)}
+        <path d={linea} fill="none" stroke={S.accent} strokeWidth="2.5" />
+        {puntos.map(p => <circle key={p.fecha} cx={x(p.fecha)} cy={y(p.v)} r="3" fill={S.accent}><title>{`${new Date(p.fecha + 'T12:00:00').toLocaleDateString('es-AR')}: ${fmtEje(p.v)}`}</title></circle>)}
+        <text x={pl} y={H - 8} fontSize="10" fill={S.muted}>{new Date(pri.fecha + 'T12:00:00').toLocaleDateString('es-AR')}</text>
+        <text x={W - pr} y={H - 8} fontSize="10" fill={S.muted} textAnchor="end">{new Date(ult.fecha + 'T12:00:00').toLocaleDateString('es-AR')}</text>
+      </svg>
+      {varPct != null && <div style={{ fontSize: 12, color: varPct >= 0 ? S.green : S.red, fontWeight: 600 }}>{varPct >= 0 ? '▲' : '▼'} {Math.abs(varPct).toFixed(1)}% desde el {new Date(pri.fecha + 'T12:00:00').toLocaleDateString('es-AR')}{enUsd ? ' (en dólares, cada día con su cotización)' : ' (en pesos nominales; con inflación conviene mirarlo en USD)'}</div>}
+    </div>
+  )
+}
+
 export default function Patrimonio({ S, fm, cotiz, socios }) {
   const [d, setD] = useState(null)
   const [ajustes, setAjustes] = useState(AJUSTES_INIT)
   const [guardando, setGuardando] = useState(false)
+  const [historial, setHistorial] = useState([])
 
   useEffect(() => { cargar() }, [])
 
@@ -129,6 +176,21 @@ export default function Patrimonio({ S, fm, cotiz, socios }) {
     if (error) alert('No se pudo guardar: ' + error.message)
   }
 
+  // Foto del día: se guarda (o se actualiza) una vez que está calculado, para
+  // ir armando la evolución del patrimonio en el tiempo.
+  useEffect(() => {
+    if (!d) return
+    const t = calcularTotales(d, ajustes)
+    const hoy = new Date().toLocaleDateString('en-CA')
+    const timer = setTimeout(async () => {
+      await supabase.from('patrimonio_historial').upsert({ fecha: hoy, activos: Math.round(t.totA), pasivos: Math.round(t.totP), patrimonio: Math.round(t.totA - t.totP), cotizacion_dolar: cotiz || null, detalle: t.detalle, actualizado_en: new Date().toISOString() }, { onConflict: 'fecha' })
+      const { data } = await supabase.from('patrimonio_historial').select('fecha, activos, pasivos, patrimonio, cotizacion_dolar').order('fecha')
+      setHistorial(data || [])
+    }, 800)
+    return () => clearTimeout(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [d, ajustes.cultivos, ajustes.campos, ajustes.caja, ajustes.otros_activos, ajustes.otros_pasivos])
+
   if (!d) return <div style={{ fontSize: 13, color: S.hint, padding: '1rem 0' }}>Calculando patrimonio…</div>
 
   const aj = k => parseFloat(String(ajustes[k] || '').replace(/\./g, '').replace(',', '.')) || 0
@@ -215,6 +277,11 @@ export default function Patrimonio({ S, fm, cotiz, socios }) {
             ))}
           </tbody>
         </table>
+      </div>
+
+      <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 10, padding: '1rem', marginBottom: '1.25rem' }}>
+        <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 8 }}>📈 Evolución del patrimonio neto</div>
+        <GraficoPatrimonio S={S} historial={historial} enUsd={String(fm(1)).startsWith('US$')} />
       </div>
 
       <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 10, padding: '1rem', marginBottom: '1rem' }}>
