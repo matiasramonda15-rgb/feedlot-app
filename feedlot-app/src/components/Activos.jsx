@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import Patrimonio from './Patrimonio'
 import { supabase } from '../supabase'
 import { hoyLocal, fechaLocal } from '../shared/dateUtils'
 import { Loader } from './UI'
@@ -63,6 +64,20 @@ export default function Activos({ usuario }) {
   // Dólar del día (el mismo de Agricultura) para pasar a pesos la amortización en USD
   const [cotizacionDolar, setCotizacionDolar] = useState(null)
   useEffect(() => { supabase.from('configuracion').select('valor').eq('clave', 'cotizacion_dolar_agro').maybeSingle().then(({ data }) => setCotizacionDolar(parseFloat(data?.valor) || null)) }, [])
+  // Moneda de toda la pantalla (pesos o dólares), como en Reportes
+  const [moneda, setMoneda] = useState(() => { try { return localStorage.getItem('activos-moneda') || 'ARS' } catch { return 'ARS' } })
+  const enUsd = moneda === 'USD' && cotizacionDolar > 0
+  const fm = n => {
+    if (n == null || isNaN(n)) return '—'
+    if (!enUsd) return `$${Math.round(n).toLocaleString('es-AR')}`
+    const v = n / cotizacionDolar
+    return `US$ ${v.toLocaleString('es-AR', { maximumFractionDigits: Math.abs(v) < 100 ? 2 : 0 })}`
+  }
+  function cambiarMoneda(m) {
+    if (m === 'USD' && !(cotizacionDolar > 0)) { alert('Falta la cotización del dólar (se carga en Reportes o Agricultura)'); return }
+    setMoneda(m)
+    try { localStorage.setItem('activos-moneda', m) } catch { /* sin storage */ }
+  }
   async function cargar() {
     const [{ data: a }, { data: r }, { data: ct }, { data: chc }] = await Promise.all([
       supabase.from('activos').select('*').order('fecha_compra', { ascending: false }),
@@ -296,6 +311,7 @@ export default function Activos({ usuario }) {
   const TABS = [
     { key: 'activos', label: 'Activos' },
     { key: 'socios', label: 'Socios y retiros' },
+    { key: 'patrimonio', label: '🏦 Patrimonio' },
   ]
 
   return (
@@ -303,6 +319,15 @@ export default function Activos({ usuario }) {
       <div style={{ fontSize: 20, fontWeight: 600, marginBottom: 3 }}>Administración</div>
       <div style={{ fontSize: 12, color: S.muted, fontFamily: 'monospace', marginBottom: '1.5rem' }}>
         Activos de la empresa · socios y retiros
+      </div>
+
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', background: '#EAF4EC', border: '1px solid #97C459', borderRadius: 8, padding: '8px 14px', marginBottom: '1rem' }}>
+        <span style={{ fontSize: 13 }}>💵 Dólar: <b style={{ fontFamily: 'monospace' }}>{cotizacionDolar ? `$${cotizacionDolar.toLocaleString('es-AR')}` : 'sin cargar'}</b> <span style={{ fontSize: 11, color: S.muted }}>(el del sistema)</span></span>
+        <div style={{ display: 'flex', border: `1px solid ${S.border}`, borderRadius: 6, overflow: 'hidden', marginLeft: 'auto' }}>
+          {['ARS', 'USD'].map(m => (
+            <button key={m} onClick={() => cambiarMoneda(m)} style={{ padding: '6px 14px', fontSize: 12, fontWeight: 600, border: 'none', cursor: 'pointer', background: (m === 'USD') === enUsd ? S.accent : S.surface, color: (m === 'USD') === enUsd ? '#fff' : S.muted }}>{m === 'USD' ? 'USD' : 'Pesos'}</button>
+          ))}
+        </div>
       </div>
 
       <div style={{ display: 'flex', borderBottom: `1px solid ${S.border}`, marginBottom: '1.5rem' }}>
@@ -314,6 +339,8 @@ export default function Activos({ usuario }) {
         ))}
       </div>
 
+      {tab === 'patrimonio' && <Patrimonio S={S} fm={fm} cotiz={cotizacionDolar} socios={SOCIOS} />}
+
       {/* ── ACTIVOS ── */}
       {tab === 'activos' && (
         <div>
@@ -322,8 +349,8 @@ export default function Activos({ usuario }) {
             {[
               { label: 'Activos totales', val: activos.filter(a => a.estado === 'activo').length },
               { label: 'En reparación', val: activos.filter(a => a.estado === 'en_reparacion').length, color: S.amber },
-              { label: 'Valor de compra', val: `$${(totalValorCompra / 1000000).toFixed(1)}M` },
-              { label: 'Valor actual', val: `$${(totalValorActual / 1000000).toFixed(1)}M`, color: S.green },
+              { label: 'Valor de compra', val: fm(totalValorCompra) },
+              { label: 'Valor actual', val: fm(totalValorActual), color: S.green },
             ].map((m, i) => (
               <div key={i} style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 8, padding: '1rem' }}>
                 <div style={{ fontSize: 11, color: S.muted, textTransform: 'uppercase', marginBottom: 5, fontWeight: 600 }}>{m.label}</div>
@@ -478,13 +505,13 @@ export default function Activos({ usuario }) {
 
                   <div style={{ borderTop: `1px solid ${S.border}`, paddingTop: 8, marginTop: 4 }}>
                     {a.fecha_compra && <div style={{ fontSize: 12, color: S.muted }}>Compra: {new Date(a.fecha_compra + 'T12:00:00').toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', year: 'numeric' })}</div>}
-                    {a.valor_compra && <div style={{ fontSize: 13, fontFamily: 'monospace', fontWeight: 600, color: S.text, marginTop: 3 }}>Compra: ${a.valor_compra.toLocaleString('es-AR')}</div>}
-                    {a.valor_actual && <div style={{ fontSize: 13, fontFamily: 'monospace', fontWeight: 600, color: S.green, marginTop: 2 }}>Actual: ${a.valor_actual.toLocaleString('es-AR')}</div>}
+                    {a.valor_compra && <div style={{ fontSize: 13, fontFamily: 'monospace', fontWeight: 600, color: S.text, marginTop: 3 }}>Compra: {fm(a.valor_compra)}</div>}
+                    {a.valor_actual && <div style={{ fontSize: 13, fontFamily: 'monospace', fontWeight: 600, color: S.green, marginTop: 2 }}>Actual: {fm(a.valor_actual)}</div>}
                     {depreciacion !== null && <div style={{ fontSize: 11, color: depreciacion > 30 ? S.red : S.amber, marginTop: 2 }}>Depreciación: {depreciacion}%</div>}
                     {a.valor_usd > 0 && (
                       <div style={{ fontSize: 12, marginTop: 4, color: S.accent }}>
                         Reposición: <b style={{ fontFamily: 'monospace' }}>USD {Number(a.valor_usd).toLocaleString('es-AR')}</b>
-                        {a.vida_util_anios > 0 && <div style={{ fontSize: 11, color: S.muted }}>Amortiza USD {Math.round(a.valor_usd / a.vida_util_anios).toLocaleString('es-AR')}/año{cotizacionDolar ? ` ≈ $${Math.round(a.valor_usd / a.vida_util_anios * cotizacionDolar).toLocaleString('es-AR')} hoy` : ''}</div>}
+                        {a.vida_util_anios > 0 && <div style={{ fontSize: 11, color: S.muted }}>Amortiza USD {Math.round(a.valor_usd / a.vida_util_anios).toLocaleString('es-AR')}/año{cotizacionDolar && !enUsd ? ` ≈ $${Math.round(a.valor_usd / a.vida_util_anios * cotizacionDolar).toLocaleString('es-AR')} hoy` : ''}</div>}
                       </div>
                     )}
                     {/* Distribución por actividad */}
@@ -653,14 +680,14 @@ export default function Activos({ usuario }) {
                     <div style={{ fontSize: 13, fontWeight: 600 }}>{s.nombre}</div>
                     <div style={{ fontSize: 11, color: S.accent, fontWeight: 600 }}>{s.pct}%</div>
                   </div>
-                  <div style={{ fontSize: 16, fontWeight: 700, fontFamily: 'monospace', color: S.red }}>-${total.toLocaleString('es-AR')}</div>
+                  <div style={{ fontSize: 16, fontWeight: 700, fontFamily: 'monospace', color: S.red }}>-{fm(total)}</div>
                   <div style={{ fontSize: 11, color: S.hint, marginTop: 3 }}>{retirosFiltrados.filter(r => r.socio === s.nombre).length} retiros</div>
                 </div>
               )
             })}
             <div style={{ background: S.accentLight, border: `1px solid #85B7EB`, borderRadius: 8, padding: '1rem' }}>
               <div style={{ fontSize: 12, fontWeight: 600, color: S.accent, marginBottom: 6 }}>Total retirado</div>
-              <div style={{ fontSize: 18, fontWeight: 700, fontFamily: 'monospace', color: S.red }}>-${totalRetiros.toLocaleString('es-AR')}</div>
+              <div style={{ fontSize: 18, fontWeight: 700, fontFamily: 'monospace', color: S.red }}>-{fm(totalRetiros)}</div>
               <div style={{ fontSize: 11, color: S.hint, marginTop: 3 }}>{retirosFiltrados.length} retiros en {filtroAnio}</div>
             </div>
           </div>
@@ -758,8 +785,8 @@ export default function Activos({ usuario }) {
               <Card>
                 <div style={{ fontSize: 13, fontWeight: 600, marginBottom: '1rem' }}>Proyección de retiros proporcionales — {filtroAnio}</div>
                 <div style={{ fontSize: 12, color: S.muted, marginBottom: '1rem' }}>
-                  Toma como referencia al socio que más retiró en proporción a sus acciones: <b>${maxRatio.toLocaleString('es-AR', { maximumFractionDigits: 0 })} por cada 1% de acciones</b>.
-                  Si todos los socios retiraran en esa misma proporción, el total retirado en el año sería <b>${(maxRatio * 100).toLocaleString('es-AR', { maximumFractionDigits: 0 })}</b>. No es el valor de la empresa ni de las acciones.
+                  Toma como referencia al socio que más retiró en proporción a sus acciones: <b>{fm(maxRatio)} por cada 1% de acciones</b>.
+                  Si todos los socios retiraran en esa misma proporción, el total retirado en el año sería <b>{fm(maxRatio * 100)}</b>. No es el valor de la empresa ni de las acciones.
                 </div>
                 <div style={{ border: `1px solid ${S.border}`, borderRadius: 8, overflow: 'hidden' }}>
                   <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
@@ -779,15 +806,15 @@ export default function Activos({ usuario }) {
                           <tr key={s.nombre} style={{ borderBottom: `1px solid ${S.border}` }}>
                             <td style={{ padding: '9px 12px', fontWeight: 600 }}>{s.nombre}</td>
                             <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.accent }}>{s.pct}%</td>
-                            <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.red }}>-${s.retirado.toLocaleString('es-AR')}</td>
-                            <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>${deberiaRetirar.toLocaleString('es-AR')}</td>
+                            <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.red }}>-{fm(s.retirado)}</td>
+                            <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>{fm(deberiaRetirar)}</td>
                             <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: ok ? S.green : S.amber }}>
-                              {ok ? `+$${diferencia.toLocaleString('es-AR')}` : `-$${Math.abs(diferencia).toLocaleString('es-AR')}`}
+                              {ok ? `+${fm(diferencia)}` : `-${fm(Math.abs(diferencia))}`}
                             </td>
                             <td style={{ padding: '9px 12px' }}>
                               {ok
                                 ? <span style={{ padding: '2px 8px', borderRadius: 4, fontSize: 11, fontWeight: 600, background: S.greenLight, color: S.green }}>✓ Al día</span>
-                                : <span style={{ padding: '2px 8px', borderRadius: 4, fontSize: 11, fontWeight: 600, background: S.amberLight, color: S.amber }}>⏳ Pendiente ${Math.abs(diferencia).toLocaleString('es-AR')}</span>
+                                : <span style={{ padding: '2px 8px', borderRadius: 4, fontSize: 11, fontWeight: 600, background: S.amberLight, color: S.amber }}>⏳ Pendiente {fm(Math.abs(diferencia))}</span>
                               }
                             </td>
                           </tr>
@@ -797,8 +824,8 @@ export default function Activos({ usuario }) {
                     <tfoot>
                       <tr style={{ background: S.accentLight }}>
                         <td colSpan={2} style={{ padding: '9px 12px', fontWeight: 700 }}>TOTAL</td>
-                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: S.red }}>-${totalRetiros.toLocaleString('es-AR')}</td>
-                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: S.muted }}>${Math.round(maxRatio * 100).toLocaleString('es-AR')}</td>
+                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: S.red }}>-{fm(totalRetiros)}</td>
+                        <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: S.muted }}>{fm(maxRatio * 100)}</td>
                         <td colSpan={2}></td>
                       </tr>
                     </tfoot>
@@ -834,7 +861,7 @@ export default function Activos({ usuario }) {
                       </td>
                       <td style={{ padding: '9px 12px', color: S.muted }}>{r.concepto || '—'}</td>
                       <td style={{ padding: '9px 12px', color: S.muted, fontSize: 12 }}>{r.forma_pago}</td>
-                      <td style={{ padding: '9px 12px', fontFamily: 'monospace', fontWeight: 600, color: S.red }}>-${r.monto?.toLocaleString('es-AR')}</td>
+                      <td style={{ padding: '9px 12px', fontFamily: 'monospace', fontWeight: 600, color: S.red }}>-{fm(r.monto)}</td>
                       <td style={{ padding: '9px 12px' }}>
                         <div style={{ display: 'flex', gap: 6 }}>
                           <button onClick={async () => {

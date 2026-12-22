@@ -1,0 +1,215 @@
+import { useState, useEffect } from 'react'
+import { supabase } from '../supabase'
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Patrimonio de la empresa (Administración → Patrimonio)
+//
+// Foto del día: lo que la empresa TIENE (activos) menos lo que DEBE (pasivos),
+// con los datos cargados en el sistema. Es un valor contable aproximado, no
+// lo que pagaría un comprador por una acción.
+// Lo que el sistema no sabe (cultivos implantados, campos propios, caja y
+// bancos, otros) se carga a mano abajo y queda guardado en configuración.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const AJUSTES_INIT = { cultivos: '', campos: '', caja: '', otros_activos: '', otros_pasivos: '' }
+
+export default function Patrimonio({ S, fm, cotiz, socios }) {
+  const [d, setD] = useState(null)
+  const [ajustes, setAjustes] = useState(AJUSTES_INIT)
+  const [guardando, setGuardando] = useState(false)
+
+  useEffect(() => { cargar() }, [])
+
+  async function cargar() {
+    const hace60 = new Date(Date.now() - 60 * 86400000).toISOString().slice(0, 10)
+    const [
+      { data: act }, { data: corr }, { data: alim }, { data: agro }, { data: san },
+      { data: cred }, { data: lotes }, { data: pcomp }, { data: ventas }, { data: pvent },
+      { data: compras }, { data: ordenes }, { data: fletes }, { data: cheq }, { data: cfg },
+      { data: ing60 }, { data: ven60 },
+    ] = await Promise.all([
+      supabase.from('activos').select('valor_actual, estado'),
+      supabase.from('corrales').select('animales, rol'),
+      supabase.from('stock_insumos').select('insumo, cantidad_kg, precio_referencia'),
+      supabase.from('stock_agro').select('insumo, cantidad, precio_referencia, precio_referencia_usd'),
+      supabase.from('stock_sanitario').select('cantidad_ml, precio_referencia, activo'),
+      supabase.from('pagos_creditos').select('monto, monto_usd, estado').eq('estado', 'pendiente'),
+      supabase.from('lotes').select('id, monto_total_con_iva, estado_pago, es_prueba').neq('estado_pago', 'pagado'),
+      supabase.from('pagos_compras').select('lote_id, monto'),
+      supabase.from('ventas').select('id, grupo_venta_id, monto_total_grupo, monto_total_con_iva, total, estado_comercial, es_prueba').neq('estado_comercial', 'cobrado'),
+      supabase.from('pagos_ventas').select('venta_id, monto'),
+      supabase.from('compras_insumos').select('total, estado_pago, es_prueba').eq('estado_pago', 'pendiente'),
+      supabase.from('ordenes_trabajo').select('costo_total, estado_pago, es_propia').eq('estado_pago', 'pendiente'),
+      supabase.from('fletes').select('*').eq('estado_pago', 'pendiente'),
+      supabase.from('cheques').select('monto, tipo, estado').eq('estado', 'en_cartera'),
+      supabase.from('configuracion').select('valor').eq('clave', 'patrimonio_ajustes').maybeSingle(),
+      supabase.from('lotes').select('cantidad, kg_bascula, monto_total_con_iva, es_prueba').gte('fecha_ingreso', hace60),
+      supabase.from('ventas').select('cantidad, kg_neto, total, es_prueba').gte('creado_en', hace60),
+    ])
+    const num = v => parseFloat(v) || 0
+    const sum = (arr, f) => (arr || []).reduce((t, x) => t + f(x), 0)
+
+    // Hacienda: cabezas × peso promedio en el feedlot × precio promedio por kg
+    // (promedios de compras y ventas de los últimos 60 días)
+    const ing = (ing60 || []).filter(l => !l.es_prueba && num(l.kg_bascula) > 0)
+    const ven = (ven60 || []).filter(v => !v.es_prueba && num(v.kg_neto) > 0)
+    const pesoIng = sum(ing, l => num(l.kg_bascula)) / (sum(ing, l => num(l.cantidad)) || 1)
+    const pesoVen = sum(ven, v => num(v.kg_neto)) / (sum(ven, v => num(v.cantidad)) || 1)
+    const precioIng = sum(ing, l => num(l.monto_total_con_iva)) / (sum(ing.filter(l => num(l.monto_total_con_iva) > 0), l => num(l.kg_bascula)) || 1)
+    const precioVen = sum(ven, v => num(v.total)) / (sum(ven, v => num(v.kg_neto)) || 1)
+    const cabezas = sum(corr, c => num(c.animales))
+    const pesoProm = pesoIng && pesoVen ? (pesoIng + pesoVen) / 2 : pesoVen || pesoIng
+    const precioProm = precioIng && precioVen ? (precioIng + precioVen) / 2 : precioVen || precioIng
+    const hacienda = cabezas * pesoProm * precioProm
+
+    // Ventas a cobrar: por grupo de venta, lo facturado menos lo cobrado
+    const grupos = {}
+    ;(ventas || []).filter(v => !v.es_prueba).forEach(v => {
+      const g = v.grupo_venta_id || `v${v.id}`
+      if (!grupos[g]) grupos[g] = { total: 0, grupo: num(v.monto_total_grupo), ids: [] }
+      grupos[g].total += num(v.monto_total_con_iva || v.total)
+      grupos[g].ids.push(v.id)
+    })
+    const aCobrar = Object.values(grupos).reduce((t, g) => {
+      const cobrado = sum((pvent || []).filter(p => g.ids.includes(p.venta_id)), p => num(p.monto))
+      return t + Math.max((g.grupo || g.total) - cobrado, 0)
+    }, 0)
+
+    const haciendaAPagar = (lotes || []).filter(l => !l.es_prueba).reduce((t, l) => {
+      const pagado = sum((pcomp || []).filter(p => p.lote_id === l.id), p => num(p.monto))
+      return t + Math.max(num(l.monto_total_con_iva) - pagado, 0)
+    }, 0)
+
+    setD({
+      activosFijos: sum((act || []).filter(a => a.estado === 'activo'), a => num(a.valor_actual)),
+      hacienda, cabezas, pesoProm, precioProm,
+      alimentos: sum((alim || []).filter(s => num(s.cantidad_kg) > 0), s => num(s.cantidad_kg) * num(s.precio_referencia)),
+      maizSeco: sum((alim || []).filter(s => /ma[ií]z.*seco/i.test(s.insumo) && num(s.cantidad_kg) > 0), s => num(s.cantidad_kg) * num(s.precio_referencia)),
+      insumosAgro: sum(agro, s => Math.max(num(s.cantidad), 0) * (num(s.precio_referencia) || num(s.precio_referencia_usd) * (cotiz || 0))),
+      sanidad: sum((san || []).filter(s => s.activo), s => Math.max(num(s.cantidad_ml), 0) * num(s.precio_referencia)),
+      aCobrar,
+      cheques: sum((cheq || []).filter(c => c.tipo === 'recibido'), c => num(c.monto)),
+      creditos: sum(cred, p => num(p.monto) || num(p.monto_usd) * (cotiz || 0)),
+      haciendaAPagar,
+      insumosAPagar: sum((compras || []).filter(c => !c.es_prueba), c => num(c.total)),
+      serviciosAPagar: sum((ordenes || []).filter(o => o.es_propia !== true), o => num(o.costo_total)) + sum(fletes, f => num(f.monto)),
+    })
+    try { if (cfg?.valor) setAjustes({ ...AJUSTES_INIT, ...JSON.parse(cfg.valor) }) } catch { /* valor viejo */ }
+  }
+
+  async function guardarAjustes() {
+    setGuardando(true)
+    const { error } = await supabase.from('configuracion').upsert({ clave: 'patrimonio_ajustes', valor: JSON.stringify(ajustes) }, { onConflict: 'clave' })
+    setGuardando(false)
+    if (error) alert('No se pudo guardar: ' + error.message)
+  }
+
+  if (!d) return <div style={{ fontSize: 13, color: S.hint, padding: '1rem 0' }}>Calculando patrimonio…</div>
+
+  const aj = k => parseFloat(String(ajustes[k] || '').replace(/\./g, '').replace(',', '.')) || 0
+  const activos = [
+    { label: 'Maquinaria, herramientas e instalaciones', val: d.activosFijos, nota: 'valor actual cargado en Activos' },
+    { label: 'Hacienda', val: d.hacienda, nota: `${d.cabezas} cab × ${Math.round(d.pesoProm)} kg × ${fm(d.precioProm)}/kg (promedios de compras y ventas de los últimos 60 días)` },
+    { label: 'Alimentos en stock', val: d.alimentos, nota: `stock × precio de referencia · maíz seco ${fm(d.maizSeco)}` },
+    { label: 'Insumos agrícolas', val: d.insumosAgro, nota: 'stock × precio de referencia' },
+    { label: 'Sanidad', val: d.sanidad, nota: 'stock × precio de referencia' },
+    { label: 'Ventas de hacienda a cobrar', val: d.aCobrar, nota: 'facturado menos cobrado' },
+    { label: 'Cheques de terceros en cartera', val: d.cheques },
+    { label: 'Cultivos implantados', val: aj('cultivos'), nota: 'a mano (abajo)' },
+    { label: 'Campos propios', val: aj('campos'), nota: 'a mano (abajo)' },
+    { label: 'Caja y bancos', val: aj('caja'), nota: 'a mano (abajo)' },
+    { label: 'Otros activos', val: aj('otros_activos'), nota: 'a mano (abajo)' },
+  ]
+  const pasivos = [
+    { label: 'Créditos (cuotas pendientes)', val: d.creditos, nota: cotiz ? `los de dólares a ${fm(cotiz).replace('US$ ', '$')}` : '' },
+    { label: 'Compras de hacienda a pagar', val: d.haciendaAPagar },
+    { label: 'Insumos a pagar', val: d.insumosAPagar },
+    { label: 'Servicios y fletes a pagar', val: d.serviciosAPagar },
+    { label: 'Otros pasivos', val: aj('otros_pasivos'), nota: 'a mano (abajo)' },
+  ]
+  const totA = activos.reduce((t, x) => t + x.val, 0)
+  const totP = pasivos.reduce((t, x) => t + x.val, 0)
+  const pn = totA - totP
+
+  const fila = (x, color) => (
+    <tr key={x.label} style={{ borderTop: `1px solid ${S.border}` }}>
+      <td style={{ padding: '8px 12px' }}>
+        <div style={{ fontWeight: 600 }}>{x.label}</div>
+        {x.nota && <div style={{ fontSize: 11, color: S.muted }}>{x.nota}</div>}
+      </td>
+      <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: x.val ? color : S.hint, whiteSpace: 'nowrap' }}>{x.val ? fm(x.val) : '—'}</td>
+    </tr>
+  )
+  const tabla = (titulo, filas, total, color) => (
+    <div style={{ border: `1px solid ${S.border}`, borderRadius: 8, overflow: 'hidden', flex: '1 1 380px' }}>
+      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+        <thead><tr style={{ background: S.bg }}><th colSpan={2} style={{ padding: '8px 12px', textAlign: 'left', fontSize: 11, color: S.muted, textTransform: 'uppercase' }}>{titulo}</th></tr></thead>
+        <tbody>{filas.map(x => fila(x, color))}</tbody>
+        <tfoot><tr style={{ background: S.bg }}>
+          <td style={{ padding: '9px 12px', fontWeight: 700 }}>Total</td>
+          <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color }}>{fm(total)}</td>
+        </tr></tfoot>
+      </table>
+    </div>
+  )
+  const inp = { width: '100%', padding: '6px 8px', fontSize: 13, border: `1px solid ${S.border}`, borderRadius: 6, fontFamily: 'monospace', boxSizing: 'border-box' }
+
+  return (
+    <div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 10, marginBottom: '1.25rem' }}>
+        <div style={{ background: S.accentLight, border: `2px solid ${S.accent}`, borderRadius: 10, padding: '1rem' }}>
+          <div style={{ fontSize: 11, color: S.muted, textTransform: 'uppercase', fontWeight: 600 }}>Patrimonio neto</div>
+          <div style={{ fontSize: 24, fontWeight: 700, fontFamily: 'monospace', color: S.accent }}>{fm(pn)}</div>
+          <div style={{ fontSize: 11, color: S.muted }}>activos − pasivos, al día de hoy</div>
+        </div>
+        <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 10, padding: '1rem' }}>
+          <div style={{ fontSize: 11, color: S.muted, textTransform: 'uppercase', fontWeight: 600 }}>Valor por 1% de acciones</div>
+          <div style={{ fontSize: 24, fontWeight: 700, fontFamily: 'monospace' }}>{fm(pn / 100)}</div>
+          <div style={{ fontSize: 11, color: S.muted }}>patrimonio neto ÷ 100</div>
+        </div>
+      </div>
+
+      <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', marginBottom: '1.25rem' }}>
+        {tabla('Lo que tiene (activos)', activos, totA, S.green)}
+        {tabla('Lo que debe (pasivos)', pasivos, totP, S.red)}
+      </div>
+
+      <div style={{ border: `1px solid ${S.border}`, borderRadius: 8, overflow: 'hidden', marginBottom: '1.25rem' }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+          <thead><tr style={{ background: S.bg }}>
+            {['Socio', '% acciones', 'Le corresponde'].map((h, i) => <th key={h} style={{ padding: '8px 12px', textAlign: i ? 'right' : 'left', fontSize: 11, color: S.muted, textTransform: 'uppercase' }}>{h}</th>)}
+          </tr></thead>
+          <tbody>
+            {socios.map(s => (
+              <tr key={s.nombre} style={{ borderTop: `1px solid ${S.border}` }}>
+                <td style={{ padding: '8px 12px', fontWeight: 600 }}>{s.nombre}</td>
+                <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'monospace' }}>{s.pct}%</td>
+                <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600 }}>{fm(pn * s.pct / 100)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div style={{ background: S.surface, border: `1px solid ${S.border}`, borderRadius: 10, padding: '1rem', marginBottom: '1rem' }}>
+        <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 4 }}>Lo que el sistema no sabe (cargar a mano, en pesos)</div>
+        <div style={{ fontSize: 11, color: S.muted, marginBottom: 10 }}>Queda guardado para todos los usuarios. Dejá vacío lo que no corresponda.</div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 }}>
+          {[['cultivos', 'Cultivos implantados (a costo)'], ['campos', 'Campos propios'], ['caja', 'Caja y bancos'], ['otros_activos', 'Otros activos'], ['otros_pasivos', 'Otros pasivos (impuestos, etc.)']].map(([k, l]) => (
+            <div key={k}>
+              <div style={{ fontSize: 11, color: S.muted, marginBottom: 3 }}>{l}</div>
+              <input type="number" value={ajustes[k]} onChange={e => setAjustes({ ...ajustes, [k]: e.target.value })} placeholder="0" style={inp} />
+            </div>
+          ))}
+        </div>
+        <button onClick={guardarAjustes} disabled={guardando} style={{ marginTop: 10, padding: '7px 14px', fontSize: 12, fontWeight: 600, background: S.green, border: 'none', color: '#fff', borderRadius: 6, cursor: 'pointer' }}>{guardando ? 'Guardando…' : 'Guardar'}</button>
+      </div>
+
+      <div style={{ fontSize: 11, color: S.muted, lineHeight: 1.5 }}>
+        Es un valor contable aproximado con lo que está cargado en el sistema, no lo que pagaría un comprador por una acción
+        (un comprador mira además cuánto gana la empresa por año, y a una participación chica le suele aplicar un descuento).
+        No incluye cheques propios todavía no debitados. Para algo formal (venta de acciones, sucesión), validarlo con el contador.
+      </div>
+    </div>
+  )
+}
