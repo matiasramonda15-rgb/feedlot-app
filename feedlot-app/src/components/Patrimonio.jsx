@@ -39,7 +39,7 @@ export default function Patrimonio({ S, fm, cotiz, socios }) {
       supabase.from('pagos_compras').select('lote_id, monto'),
       supabase.from('ventas').select('id, grupo_venta_id, monto_total_grupo, monto_total_con_iva, total, estado_comercial, es_prueba').neq('estado_comercial', 'cobrado'),
       supabase.from('pagos_ventas').select('venta_id, monto'),
-      supabase.from('compras_insumos').select('total, estado_pago, es_prueba').eq('estado_pago', 'pendiente'),
+      supabase.from('compras_insumos').select('total, estado_pago, es_prueba, pagos_detalle').in('estado_pago', ['pendiente', 'parcial']),
       supabase.from('ordenes_trabajo').select('costo_total, estado_pago, es_propia').eq('estado_pago', 'pendiente'),
       supabase.from('fletes').select('*').eq('estado_pago', 'pendiente'),
       supabase.from('cheques').select('monto, tipo, estado').eq('estado', 'en_cartera'),
@@ -115,7 +115,8 @@ export default function Patrimonio({ S, fm, cotiz, socios }) {
       cheques: sum((cheq || []).filter(c => c.tipo === 'recibido'), c => num(c.monto)),
       creditos: sum(cred, p => num(p.monto) || num(p.monto_usd) * (cotiz || 0)),
       haciendaAPagar,
-      insumosAPagar: sum((compras || []).filter(c => !c.es_prueba), c => num(c.total)),
+      // Pendientes y parciales: el total menos lo ya pagado (ej. el maíz aportado por un socio que se le va pagando de a poco)
+      insumosAPagar: sum((compras || []).filter(c => !c.es_prueba), c => Math.max(num(c.total) - (c.estado_pago === 'parcial' ? sum(Array.isArray(c.pagos_detalle) ? c.pagos_detalle : [], p => num(p.monto)) : 0), 0)),
       serviciosAPagar: sum((ordenes || []).filter(o => o.es_propia !== true), o => num(o.costo_total)) + sum(fletes, f => num(f.monto)),
     })
     try { if (cfg?.valor) setAjustes({ ...AJUSTES_INIT, ...JSON.parse(cfg.valor) }) } catch { /* valor viejo */ }
