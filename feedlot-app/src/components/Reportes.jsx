@@ -453,9 +453,10 @@ export default function Reportes({ usuario }) {
   rentabilidadAnual.costoAmortizacion = amortizacionPorActividad.feedlot
   rentabilidadAnual.costoTotal += amortizacionPorActividad.feedlot
   rentabilidadAnual.resultado -= amortizacionPorActividad.feedlot
+  // Las cuotas de crédito son solo dato: no se restan del resultado, porque lo
+  // que se financió ya está contado (máquinas por amortización, terneros como
+  // compra de hacienda, insumos por consumo). La cuota es salida de caja.
   rentabilidadAnual.costoCreditos = costoCreditosPorActividad.feedlot
-  rentabilidadAnual.costoTotal += costoCreditosPorActividad.feedlot
-  rentabilidadAnual.resultado -= costoCreditosPorActividad.feedlot
   const indiceAnual = rentabilidadAnual.costoTotal > 0 ? (rentabilidadAnual.resultado / rentabilidadAnual.costoTotal * 100) : null
 
   // El costo real de compra de un lote se recalcula acá con la misma lógica
@@ -1737,14 +1738,15 @@ export default function Reportes({ usuario }) {
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10, marginBottom: '1.25rem' }}>
               <Stat label={`Ingreso ${anioLabel}`} val={rentabilidadAnual.ingreso > 0 ? fM(rentabilidadAnual.ingreso, 1) : '—'} color={S.green} />
-              <Stat label={`Inversión total ${anioLabel}`} val={rentabilidadAnual.costoTotal > 0 ? fM(rentabilidadAnual.costoTotal, 1) : '—'} sub="hacienda + alimentación + sanidad + mano de obra + gastos + amortización + créditos" />
+              <Stat label={`Inversión total ${anioLabel}`} val={rentabilidadAnual.costoTotal > 0 ? fM(rentabilidadAnual.costoTotal, 1) : '—'} sub="hacienda + alimentación + sanidad + mano de obra + gastos + amortización" />
               <Stat label="Resultado" val={rentabilidadAnual.costoTotal > 0 ? fM(rentabilidadAnual.resultado, 1) : '—'} color={rentabilidadAnual.resultado >= 0 ? S.green : S.red} />
               <Stat label="Índice de rentabilidad anual" val={indiceAnual !== null ? `${indiceAnual.toFixed(1)}%` : '—'} sub="resultado / inversión total del año en curso" color={indiceAnual !== null ? (indiceAnual >= 0 ? S.green : S.red) : S.hint} />
             </div>
             <div style={{ fontSize: 11, color: S.hint, marginBottom: '1rem' }}>
               Compara, mes a mes, todo lo que entró (ventas) contra todo lo que salió (compra de hacienda, alimentación, sanidad, mano de obra y gastos generales del feedlot).
               La mano de obra cuenta entero para el personal asignado a Feedlot, y un tercio para el personal "General" (se reparte entre Feedlot, Agricultura y Servicios).
-              La amortización de maquinaria ({fM(rentabilidadAnual.costoAmortizacion, 1)} en {anioLabel}) y las cuotas de crédito pagadas ({fM(rentabilidadAnual.costoCreditos, 1)} en {anioLabel}, repartidas según el % de uso del activo vinculado a cada crédito) se suman solo al total anual de arriba, no a la tabla mes a mes de abajo.
+              La amortización de maquinaria ({fM(rentabilidadAnual.costoAmortizacion, 1)} en {anioLabel}) se suma solo al total anual de arriba, no a la tabla mes a mes de abajo.
+              Las cuotas de crédito pagadas ({fM(rentabilidadAnual.costoCreditos, 1)} en {anioLabel}) son solo un dato: no se restan, porque lo que se financió (máquinas, terneros, insumos) ya está contado como costo.
             </div>
             {rentabilidadMensual.length === 0 ? (
               <div style={{ padding: '1.5rem', textAlign: 'center', color: S.hint, fontSize: 13 }}>Sin datos suficientes todavía.</div>
