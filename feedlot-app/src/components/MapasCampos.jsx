@@ -207,8 +207,10 @@ function cargarImagen(url) {
 // para meterlo dentro de la orden de trabajo. Devuelve null si el campo no
 // tiene mapa.
 //   numerar: pone el número de recorrido en cada lote (varios lotes en una hoja)
+//   rayados: partes de un campo que llevan algo distinto [{ mapa_id, partes }]:
+//            se rayan en rojo encima de lo pintado
 //   alFaltar: avisa los destinos que no están marcados en el mapa
-export async function mapaPintadoDataURL({ destinos, color = '#FFC800', numerar = false, alFaltar }) {
+export async function mapaPintadoDataURL({ destinos, color = '#FFC800', numerar = false, rayados = [], alFaltar }) {
   const mapas = await cargarMapas()
   const pols = await cargarPoligonos(numerar)
   const camposIds = [...new Set(destinos.map(d => Number(d.campo_id)))]
@@ -252,6 +254,18 @@ export async function mapaPintadoDataURL({ destinos, color = '#FFC800', numerar 
       ps.forEach(p => p.partes.forEach(pt => { ctx.beginPath(); pt.forEach(([px, py], i) => { const X = aX(px), Y = aY(py); i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y) }); ctx.closePath(); ctx.fill() }))
     })
     ctx.restore()
+    rayados.filter(z => Number(z.mapa_id) === m.id).forEach(z => (z.partes || []).forEach(pt => {
+      const P = pt.map(([px, py]) => [aX(px), aY(py)])
+      const xs = P.map(q => q[0]), ys = P.map(q => q[1])
+      const xa = Math.min(...xs), xb = Math.max(...xs), ya = Math.min(...ys), yb = Math.max(...ys), alto = yb - ya
+      const camino = () => { ctx.beginPath(); P.forEach(([X, Y], i) => { i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y) }); ctx.closePath() }
+      ctx.save(); ctx.strokeStyle = '#D32F2F'
+      camino(); ctx.lineWidth = Math.max(2, W / 260); ctx.stroke()
+      ctx.globalCompositeOperation = 'multiply'; ctx.clip(); ctx.lineWidth = Math.max(1.5, W / 420)
+      ctx.beginPath()
+      for (let X = xa - alto; X < xb; X += W / 75) { ctx.moveTo(X, yb); ctx.lineTo(X + alto, ya) }
+      ctx.stroke(); ctx.restore()
+    }))
     // El número va en la esquina de arriba a la izquierda del lote, para no
     // tapar las hectáreas escritas en el dibujo
     if (numerar) destinos.forEach((d, i) => {

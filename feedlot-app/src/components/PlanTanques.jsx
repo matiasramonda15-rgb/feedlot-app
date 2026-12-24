@@ -128,6 +128,7 @@ export default function PlanTanques({ ordenes, campos, stockAgro, S, Label, inpu
     const hace15 = new Date(); hace15.setDate(hace15.getDate() - 15)
     const desde = `${hace15.getFullYear()}-${String(hace15.getMonth() + 1).padStart(2, '0')}-${String(hace15.getDate()).padStart(2, '0')}`
     const cand = ordenes.filter(o => ['Pulverizacion', 'Fertilizacion'].includes(o.tipo) && (o.productos || []).length
+      && !(o.productos || []).some(p => p.solo_en)   // lleva un producto en una sola parte: se usa su propia hoja
       && (o.estado === 'emitida' || (incluirRealizadas && o.fecha >= desde)))
     const g = {}
     cand.forEach(o => {

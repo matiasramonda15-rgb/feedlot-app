@@ -1083,12 +1083,42 @@ const fmtCant = n => n != null ? n.toLocaleString('es-AR', { maximumFractionDigi
 // La dosis por ha va con un decimal más (ej. nicosulfurón 0,054 kg/ha)
 const fmtDosis = n => n != null ? n.toLocaleString('es-AR', { maximumFractionDigits: 3 }) : '—'
 
+// Producto que va en una sola parte del campo (ej. Vidal: Galan solo en el
+// lote de 21 ha). Se guarda en el producto como
+//   solo_en: { ha, nombre, mapa_id, partes }
+// La dosis/total del producto siguen siendo sobre toda la orden (stock y
+// costos no cambian); en la hoja va aparte, con la dosis real de esa parte.
+const muestraRayada = '<span style="display:inline-block;width:22px;height:12px;vertical-align:-2px;margin-right:6px;border:1px solid #D32F2F;background:repeating-linear-gradient(135deg,#FFC800 0 3px,#D32F2F 3px 5px);-webkit-print-color-adjust:exact;print-color-adjust:exact;"></span>'
+const rayadosDeOrden = o => (o.productos || []).map(p => p.solo_en).filter(z => z?.partes?.length)
+function htmlProductosParciales(parciales, orden, ha, stockAgro) {
+  const n = (x, d = 0) => x.toLocaleString('es-AR', { maximumFractionDigits: d })
+  const caldo = parseFloat(orden.caldo_l_ha), tanque = parseFloat(orden.capacidad_tanque_l)
+  return parciales.map(p => {
+    const item = stockAgro.find(s => String(s.id) === String(p.id))
+    const total = totalProducto(p, ha) || 0, haZ = parseFloat(p.solo_en.ha), u = item?.unidad || p.unidad || ''
+    const nombre = (item?.insumo || p.nombre || 'Producto').trim()
+    const unTanque = caldo > 0 && tanque > 0 && caldo * ha <= tanque + 0.5
+    const resto = Math.round((ha - haZ) * 100) / 100
+    const pasos = unTanque
+      ? `<div style="margin-top:8px;"><b>1.</b> Pulverizar primero las otras <b>${n(resto, 2)} ha</b>, sin ${nombre}.</div>
+         <div style="margin-top:4px;"><b>2.</b> Cuando queden <b>${n(caldo * haZ)} L</b> en el tanque, agregar los <b>${n(total, 2)} ${u} de ${nombre}</b> con el agitador andando.</div>
+         <div style="margin-top:4px;"><b>3.</b> Terminar con las <b>${n(haZ, 2)} ha</b> rayadas.</div>`
+      : `<div style="margin-top:8px;">Dejar esta parte para el final y agregarlo solo en el caldo que va a esas ${n(haZ, 2)} ha.</div>`
+    return `<div style="margin-top:16px;padding:12px 14px;background:#FDECEA;border:2px solid #D32F2F;border-radius:6px;font-size:13px;break-inside:avoid;">
+      <div style="font-size:11px;font-weight:700;color:#B71C1C;text-transform:uppercase;letter-spacing:.08em;margin-bottom:6px;">${muestraRayada}Solo en ${p.solo_en.nombre || 'la parte rayada'}</div>
+      <div style="font-size:15px;">Agregar <b>${n(total, 2)} ${u} de ${nombre}</b> <span style="color:#666;font-size:12px;">(${n(total / haZ, 3)} ${u}/ha en ${n(haZ, 2)} ha)</span></div>
+      ${pasos}
+    </div>`
+  }).join('')
+}
+
 function htmlOrdenTrabajo(orden, campo, lote, stockAgro, mapaUrl = null) {
   const fecha = orden.fecha ? new Date(orden.fecha + 'T12:00:00').toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '—'
   const superficie = orden.superficie_ha_real || haTrabajables(lote) || haTrabajables(campo) || '—'
   // Pulverización: los productos van en el orden de carga de la máquina
   const esAplic = ['Pulverizacion', 'Fertilizacion'].includes(orden.tipo)
-  const productos = esAplic ? ordenarPorCarga(orden.productos, stockAgro) : (orden.productos || [])
+  const parciales = esAplic ? (orden.productos || []).filter(p => parseFloat(p.solo_en?.ha) > 0) : []
+  const productos = esAplic ? ordenarPorCarga((orden.productos || []).filter(p => !parciales.includes(p)), stockAgro) : (orden.productos || [])
   // Aplicación selectiva (WD): productos y caldo sobre las ha con producto
   const cobO = coberturaDe(orden)
   const haProdO = cobO < 1 && parseFloat(superficie) ? Math.round(parseFloat(superficie) * cobO * 10) / 10 : null
@@ -1132,7 +1162,7 @@ function htmlOrdenTrabajo(orden, campo, lote, stockAgro, mapaUrl = null) {
     <!-- Cuerpo -->
     <div style="border:2px solid #1E5C2E;border-top:none;border-radius:0 0 8px 8px;padding:20px;">
       ${orden.proveedor ? `<div style="margin-bottom:16px;font-size:13px;"><span style="color:#666;">Operario / Equipo:</span> <strong>${orden.proveedor}</strong></div>` : ''}
-      ${mapaUrl ? `<div style="margin-bottom:18px;border:1px solid #e5e5e5;border-radius:6px;padding:6px;"><img src="${mapaUrl}" style="width:100%;display:block;" alt="Mapa del campo"></div>` : ''}
+      ${mapaUrl ? `<div style="margin-bottom:18px;border:1px solid #e5e5e5;border-radius:6px;padding:6px;"><img src="${mapaUrl}" style="width:100%;display:block;" alt="Mapa del campo">${parciales.map(p => `<div style="font-size:12px;padding:8px 6px 2px;">${muestraRayada} <b>${p.solo_en.nombre || 'Parte rayada'}</b>: agregar ${fmtCant(totalProducto(p, supProdO))} ${p.unidad || ''} de ${(stockAgro.find(s => String(s.id) === String(p.id))?.insumo || '').trim()}</div>`).join('')}</div>` : ''}
       ${orden.descripcion ? `<div style="margin-bottom:16px;font-size:13px;"><span style="color:#666;">Descripción:</span> ${orden.descripcion}</div>` : ''}
       ${haProdO ? `<div style="margin-bottom:16px;padding:10px 14px;background:#FFF6E0;border:1px solid #E0B040;border-radius:6px;font-size:13px;">🎯 <b>Aplicación selectiva (WD)</b>: se estima producto en el <b>${Math.round(cobO * 1000) / 10}%</b> de la superficie → <b>${haProdO.toLocaleString('es-AR')} ha</b> de ${superficie} ha. Dosis = la del caldo donde se aplica; totales y tanques calculados sobre ${haProdO.toLocaleString('es-AR')} ha.</div>` : ''}
       ${productos.length > 0 ? `
@@ -1148,7 +1178,7 @@ function htmlOrdenTrabajo(orden, campo, lote, stockAgro, mapaUrl = null) {
           </tr>
         </thead>
         <tbody>${filasProductos}</tbody>
-      </table>${htmlCaldoTanques(orden.caldo_l_ha, orden.capacidad_tanque_l, supProdO, productos, stockAgro)}` : '<div style="color:#999;font-size:13px;">Sin productos asignados.</div>'}
+      </table>${htmlCaldoTanques(orden.caldo_l_ha, orden.capacidad_tanque_l, supProdO, productos, stockAgro)}${htmlProductosParciales(parciales, orden, parseFloat(supProdO), stockAgro)}` : '<div style="color:#999;font-size:13px;">Sin productos asignados.</div>'}
       ${orden.observaciones ? `<div style="margin-top:16px;padding:10px 14px;background:#f9f9f9;border-radius:6px;font-size:13px;color:#555;">${orden.observaciones}</div>` : ''}
     </div>
     <!-- Footer -->
@@ -1176,7 +1206,7 @@ function VisorOrdenes({ lista, idInicial, campos, stockAgro, onCerrar }) {
     const loteO = campoO?.lotes_agricolas?.find(l => l.id === o.lote_id)
     setHtml(htmlOrdenTrabajo(o, campoO, loteO, stockAgro, cacheMapasOrden[o.id] || null))
     if (cacheMapasOrden[o.id] === undefined) {
-      mapaPintadoDataURL({ destinos: [{ campo_id: o.campo_id, lote_id: o.lote_id }] }).catch(() => null).then(url => {
+      mapaPintadoDataURL({ destinos: [{ campo_id: o.campo_id, lote_id: o.lote_id }], rayados: rayadosDeOrden(o) }).catch(() => null).then(url => {
         cacheMapasOrden[o.id] = url
         if (vivo && url) setHtml(htmlOrdenTrabajo(o, campoO, loteO, stockAgro, url))
       })
@@ -1219,7 +1249,7 @@ async function generarOrdenTrabajo(orden, campo, lote, stockAgro) {
   const win = window.open('', '_blank')
   if (win) win.document.write('<p style="font-family:Arial;padding:20px;color:#888">Armando la orden…</p>')
   let mapa = null
-  try { mapa = await mapaPintadoDataURL({ destinos: [{ campo_id: orden.campo_id, lote_id: orden.lote_id }] }) } catch (e) { mapa = null }
+  try { mapa = await mapaPintadoDataURL({ destinos: [{ campo_id: orden.campo_id, lote_id: orden.lote_id }], rayados: rayadosDeOrden(orden) }) } catch (e) { mapa = null }
   const html = htmlOrdenTrabajo(orden, campo, lote, stockAgro, mapa)
   if (win) { win.document.open(); win.document.write(html); win.document.close() }
 }
