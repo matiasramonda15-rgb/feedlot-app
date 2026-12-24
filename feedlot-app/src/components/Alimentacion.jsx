@@ -121,7 +121,7 @@ function generarArchivoRaciones(porFecha, titulo) {
     return `
       <div style="margin-bottom:28px;page-break-inside:avoid;">
         <div style="display:flex;justify-content:space-between;align-items:center;background:#1A3D6B;color:#fff;padding:10px 14px;border-radius:6px 6px 0 0;">
-          <div style="font-size:14px;font-weight:700;text-transform:capitalize;">${nombreFecha}</div>
+          <div style="font-size:14px;font-weight:700;text-transform:capitalize;">${nombreFecha}${items.some(h => h.sin_agua) ? ' · <span style="text-transform:none;">🌧 sin agua</span>' : ''}</div>
           <div style="font-size:13px;font-family:monospace;font-weight:700;">Total: ${totalDia.toLocaleString('es-AR')} kg</div>
         </div>
         <table style="width:100%;border-collapse:collapse;font-size:13px;border:1px solid #ddd;border-top:none;">
@@ -208,7 +208,20 @@ export default function Alimentacion({ usuario, mobile, nav }) {
   // Día de lluvia: se prepara la misma comida pero SIN el agua de la fórmula
   // (comida mojada + lluvia = muy húmeda y los animales no la comen). Lo
   // activan los chicos a mano, solo para el día.
-  const [sinAguaM, setSinAguaM] = useState(false)
+  // Queda guardado en el celular con la fecha: no se pierde si salen de la
+  // pantalla o se recarga la app antes de confirmar, y al otro día arranca en
+  // normal. Es independiente de las lluvias cargadas (se cargan antes o después).
+  const [sinAguaDia, setSinAguaDia] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('racion-sin-agua') || 'null') } catch { return null }
+  })
+  // Si en este celular no lo tocaron hoy, vale lo que ya se confirmó hoy
+  // (para que corregir los kilos desde otro celular no borre la marca).
+  const sinAguaM = sinAguaDia?.fecha === hoyLocal() ? !!sinAguaDia.valor : historial.some(h => h.fecha === hoyLocal() && h.sin_agua)
+  function setSinAguaM(valor) {
+    const dia = { fecha: hoyLocal(), valor }
+    setSinAguaDia(dia)
+    try { localStorage.setItem('racion-sin-agua', JSON.stringify(dia)) } catch { /* sin storage */ }
+  }
 
   useEffect(() => {
     if (!mobile) return
@@ -822,7 +835,7 @@ export default function Alimentacion({ usuario, mobile, nav }) {
               )}
               <button onClick={confirmarM} disabled={guardandoM || mostrarConfirmReemplazoM}
                 style={{ width: '100%', background: guardandoM || mostrarConfirmReemplazoM ? '#4A6A4A' : CM.green, border: 'none', borderRadius: 10, padding: 14, fontSize: 15, fontWeight: 600, color: '#0A1A0A', cursor: guardandoM || mostrarConfirmReemplazoM ? 'default' : 'pointer', fontFamily: CM.sans, marginBottom: 8 }}>
-                {guardandoM ? 'Guardando...' : mostrarConfirmReemplazoM ? 'Respondé el cartel de arriba ↑' : 'Confirmar raciones'}
+                {guardandoM ? 'Guardando...' : mostrarConfirmReemplazoM ? 'Respondé el cartel de arriba ↑' : sinAguaM ? '🌧 Confirmar raciones SIN AGUA' : 'Confirmar raciones'}
               </button>
               {!mostrarAgregarRolloM ? (
                 <button onClick={() => setMostrarAgregarRolloM(true)}
@@ -1350,6 +1363,7 @@ export default function Alimentacion({ usuario, mobile, nav }) {
                   const dietaH = h.tipo_dieta || 'seco'
                   const formulaDia = formulas?.[dietaH]?.[etapa] || []
                   formulaDia.forEach(ing => {
+                    if (h.sin_agua && (ing.n || '').trim().toLowerCase() === 'agua') return // ese día no se le echó
                     const kgIng = Math.round(ing.kg * kgMixer / 100)
                     if (kgIng) resumenInsumos[ing.n] = (resumenInsumos[ing.n] || 0) + kgIng
                   })
@@ -1361,6 +1375,7 @@ export default function Alimentacion({ usuario, mobile, nav }) {
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                     <div style={{ fontSize: 13, fontWeight: 700, color: S.accent }}>
                       {new Date(fecha + 'T12:00:00').toLocaleDateString('es-AR', { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' })}
+                      {items.some(h => h.sin_agua) && <span style={{ marginLeft: 8, padding: '2px 8px', borderRadius: 4, fontSize: 11, fontWeight: 700, background: '#E8F4FF', color: '#1A5A8A' }}>🌧 Este día se dio sin agua</span>}
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                       <div style={{ fontSize: 13, fontFamily: 'monospace', fontWeight: 700, color: S.green }}>
@@ -1500,6 +1515,7 @@ export default function Alimentacion({ usuario, mobile, nav }) {
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                             <div style={{ fontSize: 13, fontWeight: 700, color: S.accent }}>
                               {new Date(fecha + 'T12:00:00').toLocaleDateString('es-AR', { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' })}
+                              {items.some(h => h.sin_agua) && <span style={{ marginLeft: 8, padding: '2px 8px', borderRadius: 4, fontSize: 11, fontWeight: 700, background: '#E8F4FF', color: '#1A5A8A' }}>🌧 Este día se dio sin agua</span>}
                             </div>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                               <div style={{ fontSize: 13, fontFamily: 'monospace', fontWeight: 700, color: S.green }}>
