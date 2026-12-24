@@ -47,7 +47,7 @@ function enPresentaciones(cant, item) {
   const enteros = Math.floor(q / p + 1e-9)
   const resto = Math.round((q - enteros * p) * 100) / 100
   const nombre = item.presentacion_nombre || 'envase'
-  const plural = n => n === 1 ? nombre : (nombre.endsWith('s') ? nombre : nombre + (/[aeiou]$/i.test(nombre) ? 's' : 'es'))
+  const plural = n => n === 1 ? nombre : (nombre.endsWith('s') ? nombre : /ón$/.test(nombre) ? nombre.replace(/ón$/, 'ones') : nombre + (/[aeiou]$/i.test(nombre) ? 's' : 'es'))
   const partes = []
   if (enteros) partes.push(`${enteros} ${plural(enteros)}`)
   if (resto) partes.push(`${resto.toLocaleString('es-AR')} ${item.unidad || ''}`.trim())

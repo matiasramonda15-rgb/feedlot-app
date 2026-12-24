@@ -1,7 +1,8 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect, useRef } from 'react'
 import { supabase } from '../supabase'
 import { ordenarPorCarga } from '../shared/ordenCarga'
-import { BotonMapa, useMapas, mapasDeCampo, archivoDeMapa, generarHojaConMapa, compartirArchivos } from './MapasCampos'
+import { BotonMapa, useMapas, mapasDeCampo, archivoDeMapa, mapaPintadoDataURL, compartirArchivos } from './MapasCampos'
+import { cuerpoHojaTanques, paginaHojaTanques, imagenHojaTanques } from '../shared/hojaTanques'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Plan de tanques (Agricultura → Órdenes → 🚜 Plan de tanques)
@@ -50,6 +51,33 @@ function enEnvases(cant, item) {
   const nom = item.presentacion_nombre || 'envase'
   const plural = n === 1 ? nom : (/ón$/.test(nom) ? nom.replace(/ón$/, 'ones') : (/[aeiou]$/i.test(nom) ? nom + 's' : nom + 'es'))
   return `${n} ${plural} de ${fmt(p, 1)} ${item.unidad || ''}`.trim()
+}
+
+// Visor de la hoja: igual que el de las órdenes. La imagen se arma apenas se
+// abre, así Compartir sale directo del toque (si no, el celular lo bloquea).
+function VisorHoja({ cuerpo, onCerrar }) {
+  const marco = useRef(null)
+  const [archivo, setArchivo] = useState(null)
+  const [error, setError] = useState(false)
+  useEffect(() => {
+    let vivo = true
+    const nombre = `orden-pulverizacion-${new Date().toLocaleDateString('es-AR').replace(/\//g, '-')}.png`
+    imagenHojaTanques(cuerpo, nombre).then(f => vivo && setArchivo(f)).catch(() => vivo && setError(true))
+    return () => { vivo = false }
+  }, [cuerpo])
+  const b = { padding: '8px 14px', fontSize: 14, fontWeight: 600, borderRadius: 8, border: '1px solid #555', background: '#fff', color: '#1F4D35', cursor: 'pointer' }
+  return (
+    <div onClick={onCerrar} style={{ position: 'fixed', inset: 0, zIndex: 3000, background: 'rgba(0,0,0,.75)', display: 'flex', flexDirection: 'column' }}>
+      <div onClick={e => e.stopPropagation()} style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, padding: '10px 14px', flexWrap: 'wrap' }}>
+        <button style={{ ...b, opacity: archivo ? 1 : 0.6 }} disabled={!archivo} onClick={() => compartirArchivos([archivo], 'Orden de trabajo')}>{error ? 'Imagen no disponible: usá PDF' : archivo ? '📤 Enviar imagen' : 'Armando imagen…'}</button>
+        <button style={b} onClick={() => marco.current?.contentWindow?.print()}>🖨 Imprimir / Guardar PDF</button>
+        <button style={b} onClick={onCerrar}>✕</button>
+      </div>
+      <div onClick={e => e.stopPropagation()} style={{ flex: 1, padding: '0 14px 14px' }}>
+        <iframe ref={marco} title="Orden de trabajo" srcDoc={paginaHojaTanques(cuerpo)} style={{ width: '100%', height: '100%', border: 'none', borderRadius: 8, background: '#fff' }} />
+      </div>
+    </div>
+  )
 }
 
 export default function PlanTanques({ ordenes, campos, stockAgro, S, Label, inputStyle, onCerrar, mobile = false, contactos = [], onCambio }) {
@@ -208,25 +236,52 @@ export default function PlanTanques({ ordenes, campos, stockAgro, S, Label, inpu
     } finally { setEnviando(false) }
   }
 
-  // ── Hoja con mapa: los lotes de esta mezcla pintados sobre su mapa + receta ──
+  // ── Hoja con mapa: igual que la orden de trabajo de un campo, pero con todos
+  // los lotes de la mezcla pintados, el recorrido y qué lleva cada tanque ──
   const [armandoMapa, setArmandoMapa] = useState(false)
+  const [hoja, setHoja] = useState(null)   // HTML de la hoja que se está viendo
+  const uni = p => item(p.id)?.unidad === 'kg' ? 'kg' : 'L'
+  const nomProd = p => (item(p.id)?.insumo || '—').trim()
+  // Los tanques con la misma carga van juntos (la receta una sola vez) y el
+  // que lleva otra cosa, aparte.
+  function tanquesParaHoja() {
+    const n = plan.tanques.length
+    if (!n) return null
+    const cargas = h => grupo.prods.map(p => ({ nombre: `${nomProd(p)}${p.contratista ? ' (lo pone el contratista)' : ''}`, cant: `${fmtCant(p.dosis * h)} ${uni(p)}` }))
+    const ruta = t => t.partes.map(x => `${x.nombre} ${fmt(x.ha)} ha`).join(' → ')
+    const medida = t => `${fmt(t.ha)} ha · ${fmt(t.litros, 0)} L`
+    const lista = plan.tanques.map((t, i) => ({ ...t, i: i + 1 }))
+    const iguales = lista.filter(t => !t.parcial)
+    const gs = []
+    if (iguales.length) gs.push({
+      titulo: iguales.length > 1 ? `${iguales.length} tanques ${modo === 'iguales' ? 'iguales' : 'llenos'}, cada uno con ${medida(iguales[0])}:` : `${n === 1 ? 'Un solo tanque' : `Tanque ${iguales[0].i} (lleno)`}: ${medida(iguales[0])}`,
+      recorridos: iguales.map(t => `${iguales.length > 1 ? `Tanque ${t.i}: ` : ''}${ruta(t)}`), cargas: cargas(iguales[0].ha),
+    })
+    lista.filter(t => t.parcial).forEach(t => gs.push({ parcial: n > 1, titulo: `${n === 1 ? 'Un solo tanque, sin llenar' : `Tanque ${t.i}, el último (sin llenar)`}: ${medida(t)}`, recorridos: [ruta(t)], cargas: cargas(t.ha) }))
+    return { resumen: `Caldo: ${fmt(parseFloat(caldo))} L/ha · Total: ${fmt(plan.total * parseFloat(caldo), 0)} L · Tanque de ${fmt(parseFloat(tanque), 0)} L · ${n} tanque${n !== 1 ? 's' : ''}`, grupos: gs }
+  }
   async function hojaConMapa() {
     if (!grupo || !ordenesGrupo.length) return
     setArmandoMapa(true)
     try {
-      const haTot = ordenesGrupo.reduce((t, o) => t + (parseFloat(o.superficie_ha_real) || 0), 0)
-      const receta = grupo.prods.map(p => {
-        const it = item(p.id); const total = Math.round(p.dosis * haTot * 100) / 100
-        return { nombre: (it?.insumo || '?').trim(), tipo: it?.tipo || '', dosis: p.dosisMostrar ?? p.dosis, total, unidad: it?.unidad === 'kg' ? 'kg' : 'L', envases: p.contratista ? 'lo pone el contratista' : enEnvases(total, it) }
-      })
-      const titulo = grupo.tipo === 'Fertilizacion' ? 'Fertilización' : 'Pulverización'
+      let faltan = []
+      const mapaUrl = await mapaPintadoDataURL({ destinos: ordenesGrupo.map(o => ({ campo_id: o.campo_id, lote_id: o.lote_id, nombre: nombreDe(o) })), numerar: ordenesGrupo.length > 1, alFaltar: f => { faltan = f } })
       const provs = [...new Set(ordenesGrupo.map(provDe).filter(x => x && x !== SIN))]
-      const operario = pulvActivo !== 'todos' ? pulvActivo : (provs.length === 1 ? provs[0] : provs.join(' / '))
-      const lotes = ordenesGrupo.map(o => `${nombreDe(o)} — ${fmt(parseFloat(o.superficie_ha_real) || 0)} ha`)
-      const subtitulo = [...new Set(ordenesGrupo.map(o => nombreDe(o).split(' · ')[0]))].join(', ')
-      const { archivo, sinMarcar } = await generarHojaConMapa({ titulo, subtitulo, operario, lotes, destinos: ordenesGrupo.map(o => ({ campo_id: o.campo_id, lote_id: o.lote_id })), ha: haTot, receta })
-      if (sinMarcar.length) alert(`Ojo: ${sinMarcar.map(d => nombreDe(ordenesGrupo.find(o => o.campo_id === d.campo_id && (o.lote_id || null) === (d.lote_id || null)) || { campo_id: d.campo_id })).join(', ')} no ${sinMarcar.length === 1 ? 'está marcado' : 'están marcados'} en el mapa (🗺 Mapas → ✏️ Marcar lotes), así que no ${sinMarcar.length === 1 ? 'sale pintado' : 'salen pintados'}.`)
-      await compartirArchivos([archivo], titulo)
+      const subt = [...new Set(ordenesGrupo.map(nombreDe))].join(', ')
+      setHoja(cuerpoHojaTanques({
+        titulo: grupo.tipo === 'Fertilizacion' ? 'Fertilización' : 'Pulverización',
+        subtitulo: `${subt} · ${fmt(plan.total, 2)} ha · ${new Date().toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', year: 'numeric' })}`,
+        operario: pulvActivo !== 'todos' ? pulvActivo : provs.join(' / '),
+        mapaUrl, haTxt: fmt(plan.total, 2),
+        lotes: destinos.map(d => ({ nombre: d.nombre, ha: fmt(d.ha, 2) })),
+        receta: grupo.prods.map(p => {
+          const it = item(p.id), total = Math.round(p.dosis * plan.total * 100) / 100, env = enEnvases(total, it)
+          return { nombre: nomProd(p), tipo: it?.tipo, dosis: `${fmt(p.dosisMostrar ?? p.dosis, 3)} ${uni(p)}/ha`, total: `${fmtCant(total)} ${uni(p)}`, nota: p.contratista ? 'lo pone el contratista' : (env ? `≈ ${env}` : '') }
+        }),
+        tanques: tanquesParaHoja(),
+      }))
+      if (!mapaUrl) alert('Esos campos no tienen mapa cargado (Agricultura → 🗺 Mapas), así que la hoja sale sin mapa.')
+      else if (faltan.length) alert(`Ojo: ${faltan.map(d => d.nombre).join(', ')} no ${faltan.length === 1 ? 'está marcado' : 'están marcados'} en el mapa (🗺 Mapas → ✏️ Marcar lotes), así que no ${faltan.length === 1 ? 'sale pintado' : 'salen pintados'}.`)
     } catch (e) { alert('No se pudo armar la hoja con mapa: ' + (e.message || e)) }
     finally { setArmandoMapa(false) }
   }
@@ -260,6 +315,7 @@ ${plan.tanques.map((t, i) => `<div class="tq${t.parcial ? ' p' : ''}"><b><span c
 
   return (
     <div style={{ background: S.surface, border: `1px solid ${S.accent}`, borderRadius: 10, padding: '1rem 1.1rem', marginBottom: 12 }}>
+      {hoja && <VisorHoja cuerpo={hoja} onCerrar={() => setHoja(null)} />}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
         <div>
           <div style={{ fontSize: 15, fontWeight: 700 }}>🚜 Plan de tanques</div>
@@ -339,7 +395,7 @@ ${plan.tanques.map((t, i) => `<div class="tq${t.parcial ? ' p' : ''}"><b><span c
                 {!plan.tanques.length ? <div style={{ fontSize: 12, color: S.hint }}>Tildá al menos un campo y cargá caldo y tanque.</div> : <>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
                     <div style={{ fontSize: 13 }}>
-                      <b>{fmt(plan.total)} ha</b> · {modo === 'iguales' ? <><b>{plan.tanques.length} tanques iguales</b> de {fmt(plan.total / plan.tanques.length)} ha ({fmt(plan.total / plan.tanques.length * parseFloat(caldo), 0)} L)</> : <><b>{plan.tanques.length} tanques</b> · {fmt(plan.haLleno)} ha por tanque lleno</>}
+                      <b>{fmt(plan.total)} ha</b> · {modo === 'iguales' ? <><b>{plan.tanques.length} tanques iguales</b> de {fmt(plan.total / plan.tanques.length)} ha ({fmt(plan.total / plan.tanques.length * parseFloat(caldo), 0)} L)</> : <><b>{plan.tanques.length} tanque{plan.tanques.length !== 1 ? 's' : ''}</b> · {fmt(plan.haLleno)} ha por tanque lleno</>}
                     </div>
                     <div style={{ display: 'flex', gap: 6 }}>
                       <button onClick={enviarImagen} disabled={enviando} style={{ padding: '7px 14px', fontSize: 12, fontWeight: 600, background: S.accent, border: 'none', color: '#fff', borderRadius: 6, cursor: 'pointer' }}>{enviando ? 'Armando…' : '📤 Enviar hoja (imagen)'}</button>

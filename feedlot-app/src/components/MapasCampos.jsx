@@ -200,137 +200,23 @@ export function MarcadorLotes({ mapa, campos, onCerrar }) {
   )
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Hoja con mapa: los mapas de los campos de una mezcla, con los lotes que se
-// aplican pintados, y el recuadro con hectáreas y receta (como las hojas que
-// se armaban a mano en Paint). Devuelve un archivo PNG.
-//   destinos: [{ campo_id, lote_id }]   ·   receta: [{ nombre, dosis, total, unidad }]
-// ─────────────────────────────────────────────────────────────────────────────
 function cargarImagen(url) {
   return new Promise((res, rej) => { const im = new Image(); im.crossOrigin = 'anonymous'; im.onload = () => res(im); im.onerror = rej; im.src = url })
-}
-const fmtN = (x, d = 3) => (x == null || !isFinite(x)) ? '—' : Number(x).toLocaleString('es-AR', { maximumFractionDigits: d })
-export async function generarHojaConMapa({ titulo, subtitulo, operario, lotes = [], destinos, ha, receta, color = '#FFC800', fecha = new Date() }) {
-  const mapas = await cargarMapas()
-  const pols = await cargarPoligonos(true)
-  const camposIds = [...new Set(destinos.map(d => Number(d.campo_id)))]
-  const mapasUsados = mapas.filter(m => (m.campo_ids || []).some(id => camposIds.includes(Number(id))))
-  if (!mapasUsados.length) throw new Error('Esos campos no tienen mapa cargado')
-  const imagenes = []
-  for (const m of mapasUsados) {
-    const u = await urlFirmada(m.path); const im = await cargarImagen(u)
-    // Recortar el blanco de los bordes del dibujo (Paint deja mucho lienzo vacío)
-    const t = document.createElement('canvas'); t.width = im.naturalWidth; t.height = im.naturalHeight
-    const tc = t.getContext('2d'); tc.drawImage(im, 0, 0)
-    let x1 = im.naturalWidth, y1 = im.naturalHeight, x2 = 0, y2 = 0
-    try {
-      const px = tc.getImageData(0, 0, im.naturalWidth, im.naturalHeight).data
-      for (let yy = 0; yy < im.naturalHeight; yy += 2) for (let xx = 0; xx < im.naturalWidth; xx += 2) {
-        const k = (yy * im.naturalWidth + xx) * 4
-        if (px[k + 3] > 0 && (px[k] < 200 || px[k + 1] < 200 || px[k + 2] < 200)) { if (xx < x1) x1 = xx; if (xx > x2) x2 = xx; if (yy < y1) y1 = yy; if (yy > y2) y2 = yy }
-      }
-    } catch (e) { x1 = 0; y1 = 0; x2 = im.naturalWidth; y2 = im.naturalHeight }
-    if (x2 <= x1 || y2 <= y1) { x1 = 0; y1 = 0; x2 = im.naturalWidth; y2 = im.naturalHeight }
-    const mg = 20
-    const rc = { x: Math.max(0, x1 - mg), y: Math.max(0, y1 - mg) }
-    rc.w = Math.min(im.naturalWidth, x2 + mg) - rc.x; rc.h = Math.min(im.naturalHeight, y2 + mg) - rc.y
-    imagenes.push({ m, im, rc })
-  }
-  const W = Math.max(...imagenes.map(x => x.rc.w), 1100)
-  const M = 44                              // margen
-  const ENC = 150                           // encabezado verde
-  const filaProd = r => r.envases ? 82 : 58
-  const altoTabla = 60 + 46 + receta.reduce((t, r) => t + filaProd(r), 0) + 20
-  const altoLotes = lotes.length ? 44 + Math.ceil(lotes.length / 2) * 34 : 0
-  let H = ENC + 20
-  imagenes.forEach(x => { H += x.rc.h * (W / x.rc.w) + 16 })
-  H += 30 + (operario ? 50 : 0) + altoLotes + altoTabla + M
-  const cv = document.createElement('canvas'); cv.width = W; cv.height = Math.ceil(H)
-  const ctx = cv.getContext('2d')
-  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H); ctx.textBaseline = 'alphabetic'
-
-  // ── Encabezado verde (igual que la orden de trabajo que se imprime por campo) ──
-  const g = ctx.createLinearGradient(0, 0, W, ENC); g.addColorStop(0, '#1F4D35'); g.addColorStop(1, '#2E6B4F')
-  ctx.fillStyle = g; ctx.fillRect(0, 0, W, ENC)
-  ctx.fillStyle = '#fff'; ctx.font = 'bold 44px Arial'
-  ctx.fillText(`ORDEN DE TRABAJO — ${(titulo || 'Pulverización').toUpperCase()}`, M, 72)
-  ctx.font = '28px Arial'; ctx.fillStyle = 'rgba(255,255,255,.92)'
-  ctx.fillText(`${subtitulo ? subtitulo + ' · ' : ''}${fmtN(ha, 2)} ha · ${fecha.toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', year: 'numeric' })}`, M, 116)
-
-  // ── Mapas con los lotes pintados ──
-  let y = ENC + 20
-  const sinMarcar = []
-  for (const { m, im, rc } of imagenes) {
-    const esc = W / rc.w, h = rc.h * esc
-    ctx.drawImage(im, rc.x, rc.y, rc.w, rc.h, 0, y, W, h)
-    const aX = px => (px * im.naturalWidth - rc.x) * esc, aY = py => y + (py * im.naturalHeight - rc.y) * esc
-    ctx.save(); ctx.globalCompositeOperation = 'multiply'; ctx.fillStyle = color
-    destinos.filter(d => (m.campo_ids || []).map(Number).includes(Number(d.campo_id))).forEach(d => {
-      ctx.fillStyle = d.color || color
-      let ps = pols.filter(p => p.mapa_id === m.id && p.campo_id === Number(d.campo_id) && (p.lote_id || null) === (d.lote_id ? Number(d.lote_id) : null))
-      if (!ps.length && !d.lote_id) ps = pols.filter(p => p.mapa_id === m.id && p.campo_id === Number(d.campo_id))
-      if (!ps.length) sinMarcar.push(d)
-      ps.forEach(p => p.partes.forEach(pt => {
-        ctx.beginPath(); pt.forEach(([px, py], i) => { const X = aX(px), Y = aY(py); i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y) }); ctx.closePath(); ctx.fill()
-      }))
-    })
-    ctx.restore()
-    y += h + 16
-  }
-  y += 14
-  ctx.strokeStyle = '#DDD'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(M, y); ctx.lineTo(W - M, y); ctx.stroke()
-  y += 44
-
-  // ── Operario / Equipo ──
-  if (operario) {
-    ctx.font = '28px Arial'; ctx.fillStyle = '#777'; const et = 'Operario / Equipo: '; ctx.fillText(et, M, y)
-    ctx.font = 'bold 28px Arial'; ctx.fillStyle = '#222'; ctx.fillText(operario, M + ctx.measureText(et).width + 4, y)
-    y += 50
-  }
-
-  // ── Lotes a aplicar (con el color del mapa) ──
-  if (lotes.length) {
-    ctx.font = 'bold 22px Arial'; ctx.fillStyle = '#555'; ctx.fillText('LOTES A APLICAR', M, y)
-    ctx.fillStyle = color; ctx.fillRect(M + 240, y - 20, 34, 22); ctx.strokeStyle = '#B08A00'; ctx.lineWidth = 1.5; ctx.strokeRect(M + 240, y - 20, 34, 22)
-    y += 40
-    ctx.font = '26px Arial'; ctx.fillStyle = '#222'
-    lotes.forEach((l, i) => { const col = i % 2, fila = Math.floor(i / 2); ctx.fillText(`• ${l}`, M + col * (W - 2 * M) / 2, y + fila * 34) })
-    y += Math.ceil(lotes.length / 2) * 34 + 10
-  }
-
-  // ── Insumos aplicados (tabla como la orden por campo) ──
-  ctx.font = 'bold 24px Arial'; ctx.fillStyle = '#555'
-  ctx.fillText('I N S U M O S   A P L I C A D O S', M, y); y += 46
-  const cols = [M + 20, M + (W - 2 * M) * 0.36, M + (W - 2 * M) * 0.58, W - M - 20]
-  ctx.font = 'bold 24px Arial'; ctx.fillStyle = '#1F4D35'
-  ctx.fillText('PRODUCTO', cols[0], y); ctx.fillText('TIPO', cols[1], y); ctx.fillText('DOSIS/HA', cols[2], y)
-  const tt = `TOTAL (${fmtN(ha, 2)} HA)`; ctx.fillText(tt, cols[3] - ctx.measureText(tt).width, y)
-  y += 16; ctx.strokeStyle = '#1F4D35'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(M, y); ctx.lineTo(W - M, y); ctx.stroke()
-  receta.forEach(r => {
-    const alto = filaProd(r)
-    y += 40
-    ctx.font = '28px Arial'; ctx.fillStyle = '#222'; ctx.fillText(r.nombre, cols[0], y)
-    ctx.fillStyle = '#555'; ctx.fillText(r.tipo || '—', cols[1], y)
-    ctx.font = 'bold 28px Arial'; ctx.fillStyle = '#222'
-    ctx.fillText(`${fmtN(r.dosis, r.dosis < 0.01 ? 4 : 3)} ${r.unidad === 'kg' ? 'kg' : 'litros'}/ha`, cols[2], y)
-    ctx.fillStyle = '#1F4D35'; const tv = `${fmtN(r.total, 2)} ${r.unidad === 'kg' ? 'kg' : 'litros'}`; ctx.fillText(tv, cols[3] - ctx.measureText(tv).width, y)
-    if (r.envases) { ctx.font = '22px Arial'; ctx.fillStyle = '#888'; ctx.fillText(`≈ ${r.envases}`, cols[0], y + 26) }
-    y += alto - 40
-    ctx.strokeStyle = '#E5E5E5'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(M, y); ctx.lineTo(W - M, y); ctx.stroke()
-  })
-
-  const blob = await new Promise(r => cv.toBlob(r, 'image/png'))
-  return { archivo: new File([blob], `orden-mapa-${fecha.toLocaleDateString('es-AR').replace(/\//g, '-')}.png`, { type: 'image/png' }), sinMarcar }
 }
 // Solo el mapa (recortado) con los lotes pintados, como imagen (data URL),
 // para meterlo dentro de la orden de trabajo. Devuelve null si el campo no
 // tiene mapa.
-export async function mapaPintadoDataURL({ destinos, color = '#FFC800' }) {
+//   numerar: pone el número de recorrido en cada lote (varios lotes en una hoja)
+//   alFaltar: avisa los destinos que no están marcados en el mapa
+export async function mapaPintadoDataURL({ destinos, color = '#FFC800', numerar = false, alFaltar }) {
   const mapas = await cargarMapas()
-  const pols = await cargarPoligonos()
+  const pols = await cargarPoligonos(numerar)
   const camposIds = [...new Set(destinos.map(d => Number(d.campo_id)))]
   const mapasUsados = mapas.filter(m => (m.campo_ids || []).some(id => camposIds.includes(Number(id))))
   if (!mapasUsados.length) return null
+  const polDe = (d, m) => pols.find(p => p.mapa_id === m.id && p.campo_id === Number(d.campo_id) && (p.lote_id || null) === (d.lote_id ? Number(d.lote_id) : null))
+    || (!d.lote_id ? pols.find(p => p.mapa_id === m.id && p.campo_id === Number(d.campo_id)) : null)
+  if (alFaltar) alFaltar(destinos.filter(d => !mapasUsados.some(m => polDe(d, m))))
   const piezas = []
   for (const m of mapasUsados) {
     const im = await cargarImagen(await urlFirmada(m.path))
@@ -366,6 +252,16 @@ export async function mapaPintadoDataURL({ destinos, color = '#FFC800' }) {
       ps.forEach(p => p.partes.forEach(pt => { ctx.beginPath(); pt.forEach(([px, py], i) => { const X = aX(px), Y = aY(py); i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y) }); ctx.closePath(); ctx.fill() }))
     })
     ctx.restore()
+    // El número va en la esquina de arriba a la izquierda del lote, para no
+    // tapar las hectáreas escritas en el dibujo
+    if (numerar) destinos.forEach((d, i) => {
+      if (!(m.campo_ids || []).map(Number).includes(Number(d.campo_id))) return
+      const pts = (polDe(d, m)?.partes || [])[0]; if (!pts?.length) return
+      const R = W / 62, [ex, ey] = pts.map(([a, b]) => [aX(a), aY(b)]).sort((a, b) => (a[0] + a[1]) - (b[0] + b[1]))[0]
+      const X = ex + R * 1.3, Y = ey + R * 1.3
+      ctx.beginPath(); ctx.arc(X, Y, R, 0, 7); ctx.fillStyle = '#1E5C2E'; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = R / 7; ctx.stroke()
+      ctx.font = `bold ${Math.round(R * 1.3)}px Arial`; ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(String(i + 1), X, Y + R * 0.08)
+    })
     y += h + 10
   }
   return cv.toDataURL('image/png')
