@@ -10,6 +10,7 @@ import SelectBuscable from './SelectBuscable'
 import PresupuestoCampana from './PresupuestoCampana'
 import GranosUbicaciones from './GranosUbicaciones'
 import PlanTanques from './PlanTanques'
+import { muestraRayada } from '../shared/hojaTanques'
 import MapasCampos, { BotonMapa, mapaPintadoDataURL } from './MapasCampos'
 import { useBorrador } from '../shared/useBorrador'
 import { sincronizarFechaSiembra } from '../shared/serviciosLogic'
@@ -1086,9 +1087,10 @@ const fmtDosis = n => n != null ? n.toLocaleString('es-AR', { maximumFractionDig
 // Producto que va en una sola parte del campo (ej. Vidal: Galan solo en el
 // lote de 21 ha). Se guarda en el producto como
 //   solo_en: { ha, nombre, mapa_id, partes }
+// Si solo_en abarca toda la orden, en su propia hoja es un producto más; la
+// diferencia se ve en el Plan de tanques, cuando va junto con otros lotes.
 // La dosis/total del producto siguen siendo sobre toda la orden (stock y
 // costos no cambian); en la hoja va aparte, con la dosis real de esa parte.
-const muestraRayada = '<span style="display:inline-block;width:22px;height:12px;vertical-align:-2px;margin-right:6px;border:1px solid #D32F2F;background:repeating-linear-gradient(135deg,#FFC800 0 3px,#D32F2F 3px 5px);-webkit-print-color-adjust:exact;print-color-adjust:exact;"></span>'
 const rayadosDeOrden = o => (o.productos || []).map(p => p.solo_en).filter(z => z?.partes?.length)
 function htmlProductosParciales(parciales, orden, ha, stockAgro) {
   const n = (x, d = 0) => x.toLocaleString('es-AR', { maximumFractionDigits: d })
@@ -1117,12 +1119,12 @@ function htmlOrdenTrabajo(orden, campo, lote, stockAgro, mapaUrl = null) {
   const superficie = orden.superficie_ha_real || haTrabajables(lote) || haTrabajables(campo) || '—'
   // Pulverización: los productos van en el orden de carga de la máquina
   const esAplic = ['Pulverizacion', 'Fertilizacion'].includes(orden.tipo)
-  const parciales = esAplic ? (orden.productos || []).filter(p => parseFloat(p.solo_en?.ha) > 0) : []
-  const productos = esAplic ? ordenarPorCarga((orden.productos || []).filter(p => !parciales.includes(p)), stockAgro) : (orden.productos || [])
   // Aplicación selectiva (WD): productos y caldo sobre las ha con producto
   const cobO = coberturaDe(orden)
   const haProdO = cobO < 1 && parseFloat(superficie) ? Math.round(parseFloat(superficie) * cobO * 10) / 10 : null
   const supProdO = haProdO || superficie
+  const parciales = esAplic ? (orden.productos || []).filter(p => parseFloat(p.solo_en?.ha) > 0 && !(parseFloat(p.solo_en.ha) >= parseFloat(supProdO))) : []
+  const productos = esAplic ? ordenarPorCarga((orden.productos || []).filter(p => !parciales.includes(p)), stockAgro) : (orden.productos || [])
 
   const filasProductos = productos.map((p, i) => {
     const item = stockAgro.find(s => String(s.id) === String(p.id))

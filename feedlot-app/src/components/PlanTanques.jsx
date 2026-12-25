@@ -2,7 +2,7 @@ import { useState, useMemo, useEffect, useRef } from 'react'
 import { supabase } from '../supabase'
 import { ordenarPorCarga } from '../shared/ordenCarga'
 import { BotonMapa, mapaPintadoDataURL, compartirArchivos } from './MapasCampos'
-import { cuerpoHojaTanques, paginaHojaTanques, imagenHojaTanques } from '../shared/hojaTanques'
+import { cuerpoHojaTanques, htmlParciales, paginaHojaTanques, imagenHojaTanques } from '../shared/hojaTanques'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Plan de tanques (Agricultura → Órdenes → 🚜 Plan de tanques)
@@ -33,7 +33,7 @@ export function planTanques({ destinos, caldo, tanque, modo }) {
     let falta = h; const partes = []
     while (falta > 1e-9 && li < destinos.length) {
       const t = Math.min(falta, resto)
-      if (t > 1e-9) partes.push({ nombre: destinos[li].nombre, ha: t })
+      if (t > 1e-9) partes.push({ nombre: destinos[li].nombre, ha: t, tramo: li })
       falta -= t; resto -= t
       if (resto <= 1e-9) { li++; resto = parseFloat(destinos[li]?.ha) || 0 }
     }
@@ -41,6 +41,9 @@ export function planTanques({ destinos, caldo, tanque, modo }) {
   })
   return { total, tanques, haLleno }
 }
+
+// Productos de la orden que van en un solo lote o una parte (ver Agricultura.jsx)
+const solosDe = o => (o.productos || []).filter(p => p.id && p.solo_en)
 
 const fmt = (x, d = 1) => (x == null || !isFinite(x)) ? '—' : x.toLocaleString('es-AR', { maximumFractionDigits: d })
 const fmtCant = x => { const r = Math.round(x * 100) / 100; return fmt(Math.abs(r - Math.round(r)) < 0.011 ? Math.round(r) : r, r < 1 ? 3 : (r < 10 ? 2 : 1)) }
@@ -128,11 +131,10 @@ export default function PlanTanques({ ordenes, campos, stockAgro, S, Label, inpu
     const hace15 = new Date(); hace15.setDate(hace15.getDate() - 15)
     const desde = `${hace15.getFullYear()}-${String(hace15.getMonth() + 1).padStart(2, '0')}-${String(hace15.getDate()).padStart(2, '0')}`
     const cand = ordenes.filter(o => ['Pulverizacion', 'Fertilizacion'].includes(o.tipo) && (o.productos || []).length
-      && !(o.productos || []).some(p => p.solo_en)   // lleva un producto en una sola parte: se usa su propia hoja
       && (o.estado === 'emitida' || (incluirRealizadas && o.fecha >= desde)))
     const g = {}
     cand.forEach(o => {
-      const prods = (o.productos || []).filter(p => p.id && parseFloat(p.dosis) > 0)
+      const prods = (o.productos || []).filter(p => p.id && parseFloat(p.dosis) > 0 && !p.solo_en)   // lo que va en un solo lote (solo_en) no cambia la mezcla: se agrega aparte
         .map(p => ({ id: String(p.id), dosis: Math.round(parseFloat(p.dosis) * 10000) / 10000, exacta: parseFloat(p.dosis_exacta) || parseFloat(p.dosis), contratista: !!p.aporta_contratista }))
         .sort((a, b) => a.id.localeCompare(b.id))
       if (!prods.length) return
@@ -143,7 +145,8 @@ export default function PlanTanques({ ordenes, campos, stockAgro, S, Label, inpu
       g[key].ordenes.push(o)
     })
     // En la hoja los productos van en el orden de carga de la máquina
-    Object.values(g).forEach(gr => { gr.prods = ordenarPorCarga(gr.prods, stockAgro) })
+    // Los lotes que llevan un agregado van al final del recorrido
+    Object.values(g).forEach(gr => { gr.ordenes = [...gr.ordenes.filter(o => !solosDe(o).length), ...gr.ordenes.filter(o => solosDe(o).length)]; gr.prods = ordenarPorCarga(gr.prods, stockAgro) })
     return Object.values(g).sort((a, b) => b.ordenes.length - a.ordenes.length)
   }, [ordenes, incluirRealizadas, stockAgro])
 
@@ -155,8 +158,39 @@ export default function PlanTanques({ ordenes, campos, stockAgro, S, Label, inpu
   const pulvActivo = pulvSel !== 'todos' && pulverizadoresGrupo.includes(pulvSel) ? pulvSel : 'todos'
   const ordenesGrupo = pulvActivo === 'todos' ? ordenesGrupoTodas : ordenesGrupoTodas.filter(o => provDe(o) === pulvActivo)
   const destinos = ordenesGrupo.map(o => ({ nombre: nombreDe(o), ha: parseFloat(o.superficie_ha_real) || 0 }))
-  const plan = planTanques({ destinos, caldo, tanque, modo })
   const item = id => stockAgro.find(s => String(s.id) === String(id))
+
+  // Tramos del recorrido: cada orden, partida en dos si el agregado va en una
+  // sola parte de ese campo (esa parte se hace al final del campo)
+  const tramos = ordenesGrupo.flatMap(o => {
+    const ha = parseFloat(o.superficie_ha_real) || 0, nombre = nombreDe(o), zonas = {}
+    solosDe(o).forEach(p => {
+      const haZ = Math.min(parseFloat(p.solo_en.ha) || ha, ha), k = `${p.solo_en.nombre}|${haZ}`
+      if (!zonas[k]) zonas[k] = { nombre: haZ < ha ? `${nombre} (${p.solo_en.nombre})` : nombre, ha: haZ, solos: [] }
+      zonas[k].solos.push({ ...p, o, haZ, cant: parseFloat(p.total) || (parseFloat(p.dosis) || 0) * ha })
+    })
+    const zs = Object.values(zonas), resto = ha - zs.reduce((s, z) => s + z.ha, 0)
+    return [...(resto > 0.005 ? [{ nombre, ha: resto, solos: [] }] : []), ...zs]
+  })
+  const plan = planTanques({ destinos: tramos, caldo, tanque, modo })
+  // Qué agregar, cuánto y cuándo (tanque por tanque)
+  const agregados = tramos.flatMap((tr, ti) => tr.solos.map(p => {
+    const u = item(p.id)?.unidad === 'kg' ? 'kg' : 'L', prod = (item(p.id)?.insumo || '—').trim(), d = p.cant / tr.ha
+    const varios = plan.tanques.length > 1
+    const pasos = plan.tanques.flatMap((t, i) => {
+      const k = t.partes.findIndex(x => x.tramo === ti)
+      if (k < 0) return []
+      const h = t.partes[k].ha, tq = varios ? `Tanque ${i + 1}: ` : '', cant = `${fmtCant(d * h)} ${u} de ${prod}`
+      if (t.partes.length === 1) return [`${tq}va entero en este lote; cargar ${cant} con el resto de los productos.`]
+      if (k < t.partes.length - 1) return [`${tq}OJO, este lote no es el último del tanque. Hacerlo al final: cuando queden ${fmt(h * parseFloat(caldo), 0)} L, agregar ${cant}.`]
+      const antes = t.partes.slice(0, k).map(x => `${x.nombre} ${fmt(x.ha)} ha`).join(' y ')
+      return [`${tq}pulverizar primero ${antes}, sin ${prod}.`,
+        `Cuando queden ${fmt(h * parseFloat(caldo), 0)} L en el tanque, agregar ${cant} con el agitador andando.`,
+        `Terminar con las ${fmt(h)} ha rayadas.`]
+    }).map(x => x[0].toUpperCase() + x.slice(1))
+    return { donde: p.solo_en.nombre || tr.nombre, producto: prod, total: `${fmtCant(p.cant)} ${u}`, dosis: `${fmt(d, 3)} ${u}/ha`, ha: fmt(tr.ha, 2), pasos, id: p.id, cant: p.cant, contratista: p.aporta_contratista,
+      rayado: p.solo_en.partes?.length ? p.solo_en : { campo_id: p.o.campo_id, lote_id: p.o.lote_id } }
+  }))
 
   // ── Hoja con mapa: igual que la orden de trabajo de un campo, pero con todos
   // los lotes de la mezcla pintados, el recorrido y qué lleva cada tanque ──
@@ -187,7 +221,7 @@ export default function PlanTanques({ ordenes, campos, stockAgro, S, Label, inpu
     setArmandoMapa(true)
     try {
       let faltan = []
-      const mapaUrl = await mapaPintadoDataURL({ destinos: ordenesGrupo.map(o => ({ campo_id: o.campo_id, lote_id: o.lote_id, nombre: nombreDe(o) })), numerar: ordenesGrupo.length > 1, alFaltar: f => { faltan = f } })
+      const mapaUrl = await mapaPintadoDataURL({ destinos: ordenesGrupo.map(o => ({ campo_id: o.campo_id, lote_id: o.lote_id, nombre: nombreDe(o) })), numerar: ordenesGrupo.length > 1, rayados: agregados.map(a => a.rayado), alFaltar: f => { faltan = f } })
       const provs = [...new Set(ordenesGrupo.map(provDe).filter(x => x && x !== SIN))]
       const subt = [...new Set(ordenesGrupo.map(nombreDe))].join(', ')
       setHoja(cuerpoHojaTanques({
@@ -200,7 +234,7 @@ export default function PlanTanques({ ordenes, campos, stockAgro, S, Label, inpu
           const it = item(p.id), total = Math.round(p.dosis * plan.total * 100) / 100, env = enEnvases(total, it)
           return { nombre: nomProd(p), tipo: it?.tipo, dosis: `${fmt(p.dosisMostrar ?? p.dosis, 3)} ${uni(p)}/ha`, total: `${fmtCant(total)} ${uni(p)}`, nota: p.contratista ? 'lo pone el contratista' : (env ? `≈ ${env}` : '') }
         }),
-        tanques: tanquesParaHoja(),
+        tanques: tanquesParaHoja(), parciales: agregados,
       }))
       if (!mapaUrl) alert('Esos campos no tienen mapa cargado (Agricultura → 🗺 Mapas), así que la hoja sale sin mapa.')
       else if (faltan.length) alert(`Ojo: ${faltan.map(d => d.nombre).join(', ')} no ${faltan.length === 1 ? 'está marcado' : 'están marcados'} en el mapa (🗺 Mapas → ✏️ Marcar lotes), así que no ${faltan.length === 1 ? 'sale pintado' : 'salen pintados'}.`)
@@ -225,8 +259,9 @@ table{width:100%;border-collapse:collapse}td,th{padding:5px 8px;border-bottom:1p
 <table>${filaProd(modo === 'iguales' ? plan.total / plan.tanques.length : plan.haLleno)}</table>
 <h2>Tanque por tanque</h2>
 ${plan.tanques.map((t, i) => `<div class="tq${t.parcial ? ' p' : ''}"><b><span class="chk"></span>Tanque ${i + 1}${t.parcial ? ' — PARCIAL (carga distinta)' : ''}</b> · ${fmt(t.ha)} ha · ${fmt(t.litros, 0)} L de agua<br>${t.partes.map(p => `${p.nombre}: ${fmt(p.ha)} ha`).join(' → ')}${t.parcial ? `<table style="margin-top:6px">${filaProd(t.ha)}</table>` : ''}</div>`).join('')}
+${htmlParciales(agregados)}
 <h2>Para llevar del galpón (total)</h2>
-<table>${grupo.prods.filter(p => !p.contratista).map(p => { const it = item(p.id); const tot = p.dosis * plan.total; return `<tr><td>${it?.insumo || '—'}</td><td class="n">${fmtCant(tot)} ${it?.unidad || ''}</td><td>${enEnvases(tot, it)}</td></tr>` }).join('')}</table>
+<table>${[...grupo.prods.map(p => ({ ...p, tot: p.dosis * plan.total })), ...agregados.map(a => ({ ...a, tot: a.cant }))].filter(p => !p.contratista).map(p => { const it = item(p.id); const tot = p.tot; return `<tr><td>${it?.insumo || '—'}</td><td class="n">${fmtCant(tot)} ${it?.unidad || ''}</td><td>${enEnvases(tot, it)}</td></tr>` }).join('')}</table>
 <p style="margin-top:20px;color:#666;font-size:11px">Las cantidades por tanque salen de la dosis por hectárea de las órdenes. Cada campo sigue registrado en su propia orden.</p>
 </body></html>`
     const w = window.open('', '_blank'); if (!w) { alert('Habilitá las ventanas emergentes para imprimir'); return }
@@ -291,7 +326,7 @@ ${plan.tanques.map((t, i) => `<div class="tq${t.parcial ? ' p' : ''}"><b><span c
                       {[...new Set([...contactos.map(c => c.nombre), ...(o.proveedor ? [o.proveedor] : [])])].sort().map(n => <option key={n} value={n}>{n}</option>)}
                     </select>
                     <BotonMapa campoId={o.campo_id} titulo={nombreDe(o)} />
-                    <span style={{ flex: 1 }}>{nombreDe(o)} · {fmt(parseFloat(o.superficie_ha_real) || 0)} ha <span style={{ color: S.hint }}>· {o.estado === 'emitida' ? 'emitida' : 'hecha'} {o.fecha ? new Date(o.fecha + 'T12:00:00').toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }) : ''}</span></span>
+                    <span style={{ flex: 1 }}>{nombreDe(o)} · {fmt(parseFloat(o.superficie_ha_real) || 0)} ha {solosDe(o).map((p, k) => <b key={k} style={{ color: '#B71C1C' }}>· + {(item(p.id)?.insumo || '').trim()} {fmtCant(parseFloat(p.total))} {item(p.id)?.unidad === 'kg' ? 'kg' : 'L'} </b>)}<span style={{ color: S.hint }}>· {o.estado === 'emitida' ? 'emitida' : 'hecha'} {o.fecha ? new Date(o.fecha + 'T12:00:00').toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }) : ''}</span></span>
                     {sel && <>
                       <button disabled={pos === 0} onClick={() => { const a = [...ids]; [a[pos - 1], a[pos]] = [a[pos], a[pos - 1]]; setIds(g, a) }} style={{ ...btn(false), padding: '1px 7px' }} title="Subir en el recorrido">↑</button>
                       <button disabled={pos === ids.length - 1} onClick={() => { const a = [...ids]; [a[pos + 1], a[pos]] = [a[pos], a[pos + 1]]; setIds(g, a) }} style={{ ...btn(false), padding: '1px 7px' }} title="Bajar en el recorrido">↓</button>
@@ -340,6 +375,12 @@ ${plan.tanques.map((t, i) => `<div class="tq${t.parcial ? ' p' : ''}"><b><span c
                         </div>
                       )}
                       {!mobile && i === 0 && plan.tanques.length > 1 && <div style={{ fontSize: 11, color: S.hint, marginTop: 2 }}>{modo === 'iguales' ? 'Todos los tanques llevan esta misma carga.' : 'Los tanques llenos llevan esta carga; el parcial, la suya.'}</div>}
+                    </div>
+                  ))}
+                  {agregados.map((a, i) => (
+                    <div key={i} style={{ border: '2px solid #D32F2F', background: '#FDECEA', color: '#222', borderRadius: 8, padding: '8px 12px', marginBottom: 6, fontSize: mobile ? 14 : 12 }}>
+                      <b style={{ color: '#B71C1C' }}>Solo en {a.donde}: agregar {a.total} de {a.producto}</b>
+                      {a.pasos.map((t, k) => <div key={k} style={{ marginTop: 3 }}>{k + 1}. {t}</div>)}
                     </div>
                   ))}
                 </>}
