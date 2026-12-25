@@ -207,7 +207,8 @@ function cargarImagen(url) {
 // para meterlo dentro de la orden de trabajo. Devuelve null si el campo no
 // tiene mapa.
 //   numerar: pone el número de recorrido en cada lote (varios lotes en una hoja)
-//   rayados: partes de un campo que llevan algo distinto [{ mapa_id, partes }]:
+//   rayados: partes que llevan algo distinto — [{ mapa_id, partes }] para una
+//            zona, o [{ campo_id, lote_id }] para un lote/campo entero:
 //            se rayan en rojo encima de lo pintado
 //   alFaltar: avisa los destinos que no están marcados en el mapa
 export async function mapaPintadoDataURL({ destinos, color = '#FFC800', numerar = false, rayados = [], alFaltar }) {
@@ -254,7 +255,8 @@ export async function mapaPintadoDataURL({ destinos, color = '#FFC800', numerar 
       ps.forEach(p => p.partes.forEach(pt => { ctx.beginPath(); pt.forEach(([px, py], i) => { const X = aX(px), Y = aY(py); i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y) }); ctx.closePath(); ctx.fill() }))
     })
     ctx.restore()
-    rayados.filter(z => Number(z.mapa_id) === m.id).forEach(z => (z.partes || []).forEach(pt => {
+    const partesRayadas = rayados.flatMap(z => z.partes ? (Number(z.mapa_id) === m.id ? z.partes : []) : (polDe(z, m)?.partes || []))
+    partesRayadas.forEach(pt => {
       const P = pt.map(([px, py]) => [aX(px), aY(py)])
       const xs = P.map(q => q[0]), ys = P.map(q => q[1])
       const xa = Math.min(...xs), xb = Math.max(...xs), ya = Math.min(...ys), yb = Math.max(...ys), alto = yb - ya
@@ -265,7 +267,7 @@ export async function mapaPintadoDataURL({ destinos, color = '#FFC800', numerar 
       ctx.beginPath()
       for (let X = xa - alto; X < xb; X += W / 75) { ctx.moveTo(X, yb); ctx.lineTo(X + alto, ya) }
       ctx.stroke(); ctx.restore()
-    }))
+    })
     // El número va en la esquina de arriba a la izquierda del lote, para no
     // tapar las hectáreas escritas en el dibujo
     if (numerar) destinos.forEach((d, i) => {
