@@ -351,10 +351,15 @@ export default function Alimentacion({ usuario, mobile, nav }) {
 
   const RANGOS_RECRIA = cEnTerminacion ? ['A','B'] : ['A','B','C']
   const RANGOS_TERM = cEnTerminacion ? ['C','D','E','F','G','H'] : ['D','E','F','G','H']
+  // Dieta de un corral clasificado: si tiene `dieta_fija` (ej. terneras que
+  // siguen en recría) manda esa, sea cual sea el rango; si no, sale del rango.
+  // Es provisoria: la base la borra sola cuando el corral cambia de rango
+  // (próxima pesada), se vacía o deja de ser clasificado (trigger limpiar_dieta_fija).
+  const etapaClasificado = c => c.dieta_fija || (RANGOS_RECRIA.includes(c.sub) ? 'recria' : RANGOS_TERM.includes(c.sub) ? 'terminacion' : null)
   const corralesMixer = [
     corrales.filter(c => c.rol === 'cuarentena'),
-    corrales.filter(c => c.rol === 'acumulacion' || c.rol === 'enfermeria' || (c.rol === 'clasificado' && RANGOS_RECRIA.includes(c.sub))),
-    corrales.filter(c => c.rol === 'clasificado' && RANGOS_TERM.includes(c.sub)),
+    corrales.filter(c => c.rol === 'acumulacion' || c.rol === 'enfermeria' || (c.rol === 'clasificado' && etapaClasificado(c) === 'recria')),
+    corrales.filter(c => c.rol === 'clasificado' && etapaClasificado(c) === 'terminacion'),
   ]
 
   useEffect(() => {
@@ -543,8 +548,19 @@ export default function Alimentacion({ usuario, mobile, nav }) {
     function getEtapaM(c) {
       if (c.rol === 'cuarentena') return 'acostumbramiento'
       if (c.rol === 'acumulacion' || c.rol === 'enfermeria') return 'recria'
-      if (c.rol === 'clasificado') return RANGOS_RECRIA.includes(c.sub) ? 'recria' : 'terminacion'
+      if (c.rol === 'clasificado') return etapaClasificado(c) || 'terminacion'
       return 'recria'
+    }
+    // Pasa el corral a recría de forma provisoria, o la vuelve a dejar según el rango.
+    // Solo actualiza ese corral en pantalla, para no perder los kg ya tocados.
+    async function cambiarDietaFijaM(c) {
+      const nueva = c.dieta_fija ? null : 'recria'
+      if (!window.confirm(nueva
+        ? `¿Dar RECRÍA al corral ${c.numero}? Queda así hasta la próxima pesada o hasta que se vacíe el corral.`
+        : `¿Volver el corral ${c.numero} a su dieta normal? Vuelve a comer según su rango (${c.sub}).`)) return
+      const { error } = await supabase.from('corrales').update({ dieta_fija: nueva }).eq('id', c.id)
+      if (error) { alert('No se pudo cambiar la dieta: ' + error.message); return }
+      setCorrales(prev => prev.map(x => x.id === c.id ? { ...x, dieta_fija: nueva } : x))
     }
     const FRML = formulas?.[dieta] || { acostumbramiento: [], recria: [], terminacion: [] }
     // Agua: es un ingrediente más de la fórmula (en kg cada 100 kg). Sin agua,
@@ -696,8 +712,14 @@ export default function Alimentacion({ usuario, mobile, nav }) {
                         <div style={{ fontSize: 13, fontWeight: 600 }}>Corral {c.numero}</div>
                         <div style={{ fontSize: 11, color: CM.muted }}>{c.rol === 'clasificado' && c.sub ? `Rango ${c.sub}` : c.rol} · {c.animales || 0} animales</div>
                         <div style={{ fontSize: 11, fontWeight: 600, marginTop: 2, color: getEtapaM(c) === 'acostumbramiento' ? CM.amber : getEtapaM(c) === 'recria' ? CM.blue : CM.green }}>
-                          {getEtapaM(c) === 'acostumbramiento' ? '🌱 Acostumbramiento' : getEtapaM(c) === 'recria' ? '🌾 Recría' : '🏁 Terminación'}
+                          {getEtapaM(c) === 'acostumbramiento' ? '🌱 Acostumbramiento' : getEtapaM(c) === 'recria' ? '🌾 Recría' : '🏁 Terminación'}{c.rol === 'clasificado' && c.dieta_fija ? ' (hasta la próxima pesada)' : ''}
                         </div>
+                        {usuario?.email === 'matias_eu@hotmail.com' && c.rol === 'clasificado' && (c.dieta_fija || getEtapaM(c) === 'terminacion') && (
+                          <button onClick={() => cambiarDietaFijaM(c)}
+                            style={{ marginTop: 4, padding: '4px 8px', fontSize: 11, borderRadius: 6, cursor: 'pointer', fontFamily: CM.sans, background: 'transparent', color: CM.muted, border: `1px solid ${CM.border}` }}>
+                            {c.dieta_fija ? 'Volver a dieta según rango' : 'Dar recría'}
+                          </button>
+                        )}
                         {kgsAyerM[c.id] > 0 && (
                           <div style={{ fontSize: 10, color: CM.muted, marginTop: 1 }}>Ayer: {kgsAyerM[c.id].toLocaleString('es-AR')} kg</div>
                         )}
