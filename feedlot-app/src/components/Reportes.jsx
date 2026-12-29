@@ -748,6 +748,7 @@ export default function Reportes({ usuario }) {
     return {
       ...p, pctDesbVenta, pesoVentaNeto, aumentoPeso, gdpIndividual: aumentoPeso / p.dias,
       procedencia: lotes.find(l => l.id === p.loteId)?.procedencia || null,
+      comprador: venta?.comprador || null,
     }
   })
   const totalPares = paresCaravana.length
@@ -2321,19 +2322,20 @@ export default function Reportes({ usuario }) {
                   <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
                     <thead>
                       <tr style={{ background: S.bg, position: 'sticky', top: 0 }}>
-                        {['Caravana', 'Procedencia', 'Ingreso', 'Kg ing.', 'Venta', 'Kg vta. lleno', 'Desb.', 'Kg vta. neto', 'Días', 'GDP'].map(h => (
-                          <th key={h} style={{ padding: '8px 10px', textAlign: h === 'Caravana' || h === 'Procedencia' ? 'left' : 'right', fontWeight: 600, color: S.muted, fontSize: 10, textTransform: 'uppercase', borderBottom: `1px solid ${S.border}` }}>{h}</th>
+                        {['Caravana', 'Procedencia', 'Ingreso', 'Kg ing.', 'Venta', 'Comprador', 'Kg vta. lleno', 'Desb.', 'Kg vta. neto', 'Días', 'GDP'].map(h => (
+                          <th key={h} style={{ padding: '8px 10px', textAlign: ['Caravana', 'Procedencia', 'Comprador'].includes(h) ? 'left' : 'right', fontWeight: 600, color: S.muted, fontSize: 10, textTransform: 'uppercase', borderBottom: `1px solid ${S.border}` }}>{h}</th>
                         ))}
                       </tr>
                     </thead>
                     <tbody>
-                      {[...paresCaravana].sort((a, b) => new Date(b.fechaVenta) - new Date(a.fechaVenta)).map(p => (
+                      {[...paresCaravana].sort((a, b) => new Date(b.fechaVenta) - new Date(a.fechaVenta) || (a.comprador || '').localeCompare(b.comprador || '') || (a.ventaId || 0) - (b.ventaId || 0)).map(p => (
                         <tr key={p.numero_caravana} style={{ borderBottom: `1px solid ${S.border}` }}>
                           <td style={{ padding: '7px 10px', fontFamily: 'monospace', fontSize: 10, userSelect: 'all' }}>{p.numero_caravana}</td>
                           <td style={{ padding: '7px 10px' }}>{p.procedencia || '—'}</td>
                           <td style={{ padding: '7px 10px', textAlign: 'right', fontFamily: 'monospace' }}>{new Date(p.fechaIngreso + 'T12:00:00').toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' })}</td>
                           <td style={{ padding: '7px 10px', textAlign: 'right', fontFamily: 'monospace' }}>{p.pesoIngreso}</td>
                           <td style={{ padding: '7px 10px', textAlign: 'right', fontFamily: 'monospace' }}>{new Date(p.fechaVenta + 'T12:00:00').toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' })}</td>
+                          <td style={{ padding: '7px 10px' }}>{p.comprador || '—'}</td>
                           <td style={{ padding: '7px 10px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>{p.pesoVenta}</td>
                           <td style={{ padding: '7px 10px', textAlign: 'right', fontFamily: 'monospace', color: S.muted }}>{p.pctDesbVenta}%</td>
                           <td style={{ padding: '7px 10px', textAlign: 'right', fontFamily: 'monospace' }}>{Math.round(p.pesoVentaNeto)}</td>
