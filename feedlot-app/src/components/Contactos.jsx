@@ -250,6 +250,7 @@ export default function Contactos({ usuario }) {
           supabase.from('ventas').update({ comprador: nombreNuevo }).eq('comprador', nombreViejo),
           supabase.from('lotes').update({ procedencia: nombreNuevo }).eq('procedencia', nombreViejo),
           supabase.from('compras_insumos').update({ proveedor: nombreNuevo }).eq('proveedor', nombreViejo),
+          supabase.from('compras_insumos').update({ retirar_en: nombreNuevo }).eq('retirar_en', nombreViejo),
           supabase.from('ventas_activos').update({ comprador: nombreNuevo }).eq('comprador', nombreViejo),
           supabase.from('ventas_granos').update({ comprador: nombreNuevo }).eq('comprador', nombreViejo),
           supabase.from('servicios_terceros').update({ cliente: nombreNuevo }).eq('cliente', nombreViejo),
@@ -887,7 +888,12 @@ export default function Contactos({ usuario }) {
     // Remitos sin precio todavía — se muestran en su propia pestaña, sin sumar al saldo
     const remitosSinPrecio = (comprasInsumosCto || []).filter(ci => !ci.total).map(ci => ({ desc: ci.insumo_nombre || 'Insumo', cant: ci.cantidad, unidad: ci.unidad, fecha: ci.fecha }))
     // Insumos ya cargados/pagados pero todavía no retirados físicamente
-    const insumosPendRetiro = (comprasInsumosCto || []).filter(ci => ci.retirado === false).map(ci => ({ id: ci.id, tabla: 'compras_insumos', insumoId: ci.insumo_id, tipo: ci.insumo_tipo, desc: ci.insumo_nombre || 'Insumo', cant: ci.cantidad, cantidadRetirada: ci.cantidad_retirada || 0, unidad: ci.unidad, fecha: ci.fecha, total: ci.total }))
+    // (también lo que está en este proveedor pero figura a nombre de otro: ej.
+    // la urea de Galeazzi que Agricultura le traspasó al Feedlot → retirar_en).
+    // Es solo para retirar: no toca el saldo del contacto.
+    const claveCto = (nombre || '').trim().toLowerCase()
+    const deOtroNombre = (comprasInsumos || []).filter(ci => ci.retirar_en && ci.retirar_en.trim().toLowerCase() === claveCto && !(comprasInsumosCto || []).some(x => x.id === ci.id))
+    const insumosPendRetiro = [...(comprasInsumosCto || []), ...deOtroNombre].filter(ci => ci.retirado === false).map(ci => ({ nota: ci.retirar_en && deOtroNombre.includes(ci) ? `para el ${ci.insumo_tipo === 'agro' ? 'stock de Agricultura' : 'Feedlot'} (traspaso interno)${ci.estado_pago === 'pagado' ? ' · ya pagada' : ''}` : '', id: ci.id, tabla: 'compras_insumos', insumoId: ci.insumo_id, tipo: ci.insumo_tipo, desc: ci.insumo_nombre || 'Insumo', cant: ci.cantidad, cantidadRetirada: ci.cantidad_retirada || 0, unidad: ci.unidad, fecha: ci.fecha, total: ci.total }))
     // Gastos generales pendientes de pago (ej. un silobolsa retirado, esperando
     // la factura para saber el monto y pagarlo/compensarlo)
     const gastosPendientes = (gastosGeneralesCto || []).filter(g => g.estado_pago === 'pendiente').map(g => ({ desc: g.descripcion || g.categoria || 'Gasto', fecha: g.fecha, monto: g.monto, actividad: g.actividad }))
@@ -1491,7 +1497,8 @@ export default function Contactos({ usuario }) {
                     <div>
                       <div style={{ color: '#3D1A6B', fontWeight: 600 }}>{r.desc} · {r.cant?.toLocaleString('es-AR')}{r.unidad ? ' ' + r.unidad : ''}</div>
                       <div style={{ color: S.muted, fontSize: 11, marginTop: 2 }}>
-                        {r.fecha ? new Date(r.fecha + 'T12:00:00').toLocaleDateString('es-AR') : '—'}{r.total ? ` · $${r.total.toLocaleString('es-AR')}` : ' · sin precio todavía'}
+                        {r.fecha ? new Date(r.fecha + 'T12:00:00').toLocaleDateString('es-AR') : '—'}{r.total ? ` · $${r.total.toLocaleString('es-AR')}` : ' · sin precio todavía'}{r.nota ? ` · ${r.nota}` : ''}
+                        {` · quedan ${restante.toLocaleString('es-AR')} ${r.unidad || ''}`}
                         {(r.cantidadRetirada || 0) > 0 && (
                           <>
                             {` · ya retirado: ${r.cantidadRetirada.toLocaleString('es-AR')}`}
