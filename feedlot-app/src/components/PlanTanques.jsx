@@ -216,12 +216,14 @@ export default function PlanTanques({ ordenes, campos, stockAgro, S, Label, inpu
     lista.filter(t => t.parcial).forEach(t => gs.push({ parcial: n > 1, titulo: `${n === 1 ? 'Un solo tanque, sin llenar' : `Tanque ${t.i}, el último (sin llenar)`}: ${medida(t)}`, recorridos: [ruta(t)], cargas: cargas(t.ha) }))
     return { resumen: `Caldo: ${fmt(parseFloat(caldo))} L/ha · Total: ${fmt(plan.total * parseFloat(caldo), 0)} L · Tanque de ${fmt(parseFloat(tanque), 0)} L · ${n} tanque${n !== 1 ? 's' : ''}`, grupos: gs }
   }
+  // Superficie completa del lote (o del campo), para saber si la orden es por una parte
+  const haTotalDe = o => { const c = campos.find(x => x.id === o.campo_id); return (o.lote_id && (c?.lotes_agricolas || []).find(l => l.id === o.lote_id)?.superficie_ha) || c?.superficie_ha }
   async function hojaConMapa() {
     if (!grupo || !ordenesGrupo.length) return
     setArmandoMapa(true)
     try {
       let faltan = []
-      const mapaUrl = await mapaPintadoDataURL({ destinos: ordenesGrupo.map(o => ({ campo_id: o.campo_id, lote_id: o.lote_id, nombre: nombreDe(o) })), numerar: ordenesGrupo.length > 1, rayados: agregados.map(a => a.rayado), alFaltar: f => { faltan = f } })
+      const mapaUrl = await mapaPintadoDataURL({ destinos: ordenesGrupo.map(o => ({ campo_id: o.campo_id, lote_id: o.lote_id, nombre: nombreDe(o), ha: o.superficie_ha_real, haTotal: haTotalDe(o) })), numerar: ordenesGrupo.length > 1, rayados: agregados.map(a => a.rayado), alFaltar: f => { faltan = f } })
       const provs = [...new Set(ordenesGrupo.map(provDe).filter(x => x && x !== SIN))]
       const subt = [...new Set(ordenesGrupo.map(nombreDe))].join(', ')
       setHoja(cuerpoHojaTanques({
