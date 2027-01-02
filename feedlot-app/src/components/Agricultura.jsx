@@ -1084,6 +1084,10 @@ const fmtCant = n => n != null ? n.toLocaleString('es-AR', { maximumFractionDigi
 // La dosis por ha va con un decimal más (ej. nicosulfurón 0,054 kg/ha)
 const fmtDosis = n => n != null ? n.toLocaleString('es-AR', { maximumFractionDigits: 3 }) : '—'
 
+// Qué pintar en el plano de una orden: el lote y las hectáreas que se hacen
+const destinoDeOrden = (o, campo, lote) => ({ campo_id: o.campo_id, lote_id: o.lote_id, ha: o.superficie_ha_real, haTotal: lote?.superficie_ha || campo?.superficie_ha })
+const claveMapaOrden = o => `${o.id}-${o.campo_id}-${o.lote_id || 0}-${o.superficie_ha_real || 0}`
+
 // Producto que va en una sola parte del campo (ej. Vidal: Galan solo en el
 // lote de 21 ha). Se guarda en el producto como
 //   solo_en: { ha, nombre, mapa_id, partes }
@@ -1206,10 +1210,10 @@ function VisorOrdenes({ lista, idInicial, campos, stockAgro, onCerrar }) {
     let vivo = true
     const campoO = campos.find(c => c.id === o.campo_id)
     const loteO = campoO?.lotes_agricolas?.find(l => l.id === o.lote_id)
-    setHtml(htmlOrdenTrabajo(o, campoO, loteO, stockAgro, cacheMapasOrden[o.id] || null))
-    if (cacheMapasOrden[o.id] === undefined) {
-      mapaPintadoDataURL({ destinos: [{ campo_id: o.campo_id, lote_id: o.lote_id }], rayados: rayadosDeOrden(o) }).catch(() => null).then(url => {
-        cacheMapasOrden[o.id] = url
+    setHtml(htmlOrdenTrabajo(o, campoO, loteO, stockAgro, cacheMapasOrden[claveMapaOrden(o)] || null))
+    if (cacheMapasOrden[claveMapaOrden(o)] === undefined) {
+      mapaPintadoDataURL({ destinos: [destinoDeOrden(o, campoO, loteO)], rayados: rayadosDeOrden(o) }).catch(() => null).then(url => {
+        cacheMapasOrden[claveMapaOrden(o)] = url
         if (vivo && url) setHtml(htmlOrdenTrabajo(o, campoO, loteO, stockAgro, url))
       })
     }
@@ -1251,7 +1255,7 @@ async function generarOrdenTrabajo(orden, campo, lote, stockAgro) {
   const win = window.open('', '_blank')
   if (win) win.document.write('<p style="font-family:Arial;padding:20px;color:#888">Armando la orden…</p>')
   let mapa = null
-  try { mapa = await mapaPintadoDataURL({ destinos: [{ campo_id: orden.campo_id, lote_id: orden.lote_id }], rayados: rayadosDeOrden(orden) }) } catch (e) { mapa = null }
+  try { mapa = await mapaPintadoDataURL({ destinos: [destinoDeOrden(orden, campo, lote)], rayados: rayadosDeOrden(orden) }) } catch (e) { mapa = null }
   const html = htmlOrdenTrabajo(orden, campo, lote, stockAgro, mapa)
   if (win) { win.document.open(); win.document.write(html); win.document.close() }
 }

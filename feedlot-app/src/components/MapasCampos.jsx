@@ -200,6 +200,26 @@ export function MarcadorLotes({ mapa, campos, onCerrar }) {
   )
 }
 
+// Lote marcado en varias partes separadas (ej. Odetti Lote 1 = 24 + 7 ha): si la
+// orden es por menos hectáreas que el lote, devuelve solo la parte (o partes)
+// que corresponde a esas hectáreas, comparando con la superficie dibujada.
+// Si no coincide claramente con ninguna, devuelve todo el lote.
+const areaParte = pt => Math.abs(pt.reduce((s, [x, y], i) => { const [x2, y2] = pt[(i + 1) % pt.length]; return s + x * y2 - x2 * y }, 0)) / 2
+export function partesSegunHa(partes, ha, haTotal) {
+  const r = parseFloat(ha) / parseFloat(haTotal)
+  if (!(r > 0) || r >= 0.95 || partes.length < 2 || partes.length > 8) return partes
+  const areas = partes.map(areaParte), total = areas.reduce((s, a) => s + a, 0)
+  if (!total) return partes
+  const combos = []
+  for (let m = 1; m < (1 << partes.length) - 1; m++) {
+    const sel = partes.filter((_, i) => m & (1 << i))
+    combos.push({ sel, dif: Math.abs(areas.reduce((s, a, i) => s + (m & (1 << i) ? a : 0), 0) / total - r) })
+  }
+  combos.sort((a, b) => a.dif - b.dif)
+  if (combos[0].dif > 0.06 || (combos[1] && combos[1].dif - combos[0].dif < 0.015)) return partes
+  return combos[0].sel
+}
+
 function cargarImagen(url) {
   return new Promise((res, rej) => { const im = new Image(); im.crossOrigin = 'anonymous'; im.onload = () => res(im); im.onerror = rej; im.src = url })
 }
@@ -210,6 +230,8 @@ function cargarImagen(url) {
 //   rayados: partes que llevan algo distinto — [{ mapa_id, partes }] para una
 //            zona, o [{ campo_id, lote_id }] para un lote/campo entero:
 //            se rayan en rojo encima de lo pintado
+//   destinos: { campo_id, lote_id, ha, haTotal } — con ha y haTotal, si el lote
+//            tiene partes separadas se pinta solo la que se trabaja
 //   alFaltar: avisa los destinos que no están marcados en el mapa
 export async function mapaPintadoDataURL({ destinos, color = '#FFC800', numerar = false, rayados = [], alFaltar }) {
   const mapas = await cargarMapas()
@@ -252,7 +274,7 @@ export async function mapaPintadoDataURL({ destinos, color = '#FFC800', numerar 
       ctx.fillStyle = d.color || color
       let ps = pols.filter(p => p.mapa_id === m.id && p.campo_id === Number(d.campo_id) && (p.lote_id || null) === (d.lote_id ? Number(d.lote_id) : null))
       if (!ps.length && !d.lote_id) ps = pols.filter(p => p.mapa_id === m.id && p.campo_id === Number(d.campo_id))
-      ps.forEach(p => p.partes.forEach(pt => { ctx.beginPath(); pt.forEach(([px, py], i) => { const X = aX(px), Y = aY(py); i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y) }); ctx.closePath(); ctx.fill() }))
+      ps.forEach(p => (ps.length === 1 ? partesSegunHa(p.partes, d.ha, d.haTotal) : p.partes).forEach(pt => { ctx.beginPath(); pt.forEach(([px, py], i) => { const X = aX(px), Y = aY(py); i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y) }); ctx.closePath(); ctx.fill() }))
     })
     ctx.restore()
     const partesRayadas = rayados.flatMap(z => z.partes ? (Number(z.mapa_id) === m.id ? z.partes : []) : (polDe(z, m)?.partes || []))
@@ -272,7 +294,7 @@ export async function mapaPintadoDataURL({ destinos, color = '#FFC800', numerar 
     // tapar las hectáreas escritas en el dibujo
     if (numerar) destinos.forEach((d, i) => {
       if (!(m.campo_ids || []).map(Number).includes(Number(d.campo_id))) return
-      const pts = (polDe(d, m)?.partes || [])[0]; if (!pts?.length) return
+      const pts = partesSegunHa(polDe(d, m)?.partes || [], d.ha, d.haTotal)[0]; if (!pts?.length) return
       const R = W / 62, [ex, ey] = pts.map(([a, b]) => [aX(a), aY(b)]).sort((a, b) => (a[0] + a[1]) - (b[0] + b[1]))[0]
       const X = ex + R * 1.3, Y = ey + R * 1.3
       ctx.beginPath(); ctx.arc(X, Y, R, 0, 7); ctx.fillStyle = '#1E5C2E'; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = R / 7; ctx.stroke()
