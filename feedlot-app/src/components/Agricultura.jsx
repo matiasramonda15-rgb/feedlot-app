@@ -1758,6 +1758,8 @@ function TabOrdenes({ ordenes, campos, campanas, campanaActiva, stockAgro, carga
   const [tarifaLiquidar, setTarifaLiquidar] = useState('')
   const [tarifaRolloLiquidar, setTarifaRolloLiquidar] = useState('')
   const [guardandoLiquidar, setGuardandoLiquidar] = useState(false)
+  // Órdenes que ya tenían precio y se quieren recalcular con la tarifa nueva
+  const [recalcularLiquidar, setRecalcularLiquidar] = useState([])
   // IVA de la liquidación: '' = sin factura. Si el contacto es Responsable
   // Inscripto arranca en 10,5% (labores agrícolas).
   const [ivaLiquidar, setIvaLiquidar] = useState('')
@@ -2920,40 +2922,55 @@ function TabOrdenes({ ordenes, campos, campanas, campanaActiva, stockAgro, carga
             </button>
           </div>
           {showLiquidar && (() => {
-            const ordenesSinPrecio = ordenes.filter(o => !o.es_propia && o.proveedor && !o.costo_total)
-            const proveedoresConPendientes = [...new Set(ordenesSinPrecio.map(o => o.proveedor))]
-            const ordenesDelProveedor = proveedorLiquidar ? ordenesSinPrecio.filter(o => o.proveedor === proveedorLiquidar) : []
+            // Todo lo hecho y no pagado, tenga precio o no. Las que ya tienen precio
+            // lo conservan y se suman al total, salvo que se tilde "recalcular".
+            // Las que tienen un pago parcial se terminan de pagar desde Pagos.
+            const precioDe = o => parseFloat(o.costo_total) || 0
+            const ordenesSinPagar = ordenes.filter(o => !o.es_propia && o.proveedor && o.estado !== 'emitida' && o.estado_pago !== 'pagado' && !(o.pagos_detalle || []).length)
+            const proveedoresConPendientes = [...new Set(ordenesSinPagar.map(o => o.proveedor))]
+            const ordenesDelProveedor = proveedorLiquidar ? ordenesSinPagar.filter(o => o.proveedor === proveedorLiquidar) : []
+            const ordenesTarifa = ordenesDelProveedor.filter(o => !precioDe(o) || recalcularLiquidar.includes(o.id))
+            const ordenesConPrecio = ordenesDelProveedor.filter(o => !ordenesTarifa.includes(o))
+            const totalConPrecio = Math.round(ordenesConPrecio.reduce((s, o) => s + precioDe(o), 0) * 100) / 100
             // La confección de rollo se paga por rollo hecho, no por
             // hectárea — así que necesita su propia tarifa y su propio
             // total, separado del resto de las labores (que sí son por ha).
-            const ordenesRollo = ordenesDelProveedor.filter(o => o.tipo === 'Confeccion de rollo')
-            const ordenesHa = ordenesDelProveedor.filter(o => o.tipo !== 'Confeccion de rollo')
-            const totalHa = ordenesHa.reduce((s, o) => s + (parseFloat(o.superficie_ha_real) || 0), 0)
-            const totalRollos = ordenesRollo.reduce((s, o) => s + (parseFloat(o.cantidad_rollos) || 0), 0)
-            const tarifaNum = parseFloat(tarifaLiquidar) || 0
-            const tarifaRolloNum = parseFloat(tarifaRolloLiquidar) || 0
+            const esRolloLiq = o => o.tipo === 'Confeccion de rollo'
+            const sumaHa = l => l.filter(o => !esRolloLiq(o)).reduce((s, o) => s + (parseFloat(o.superficie_ha_real) || 0), 0)
+            const sumaRollos = l => l.filter(esRolloLiq).reduce((s, o) => s + (parseFloat(o.cantidad_rollos) || 0), 0)
+            const ordenesRollo = ordenesTarifa.filter(esRolloLiq)
+            const ordenesHa = ordenesTarifa.filter(o => !esRolloLiq(o))
+            const totalHa = sumaHa(ordenesTarifa), totalRollos = sumaRollos(ordenesTarifa)
+            const haTodas = sumaHa(ordenesDelProveedor), rollosTodos = sumaRollos(ordenesDelProveedor)
+            const tarifaNum = totalHa > 0 ? parseFloat(tarifaLiquidar) || 0 : 0
+            const tarifaRolloNum = totalRollos > 0 ? parseFloat(tarifaRolloLiquidar) || 0 : 0
+            const faltaTarifa = (ordenesHa.length > 0 && !tarifaNum) || (ordenesRollo.length > 0 && !tarifaRolloNum)
             const netoGeneral = (totalHa * tarifaNum) + (totalRollos * tarifaRolloNum)
             const ivaLiqNum = parseFloat(ivaLiquidar) || 0
             const factorIvaLiq = 1 + ivaLiqNum / 100
-            const totalGeneral = Math.round(netoGeneral * factorIvaLiq)
+            // Se suma orden por orden, redondeado igual que como se guarda
+            const costoHaLiq = o => Math.round((parseFloat(o.superficie_ha_real) || 0) * tarifaNum * factorIvaLiq)
+            const costoRolloLiq = o => Math.round((parseFloat(o.cantidad_rollos) || 0) * tarifaRolloNum * factorIvaLiq)
+            const totalTarifa = ordenesHa.reduce((s, o) => s + costoHaLiq(o), 0) + ordenesRollo.reduce((s, o) => s + costoRolloLiq(o), 0)
+            const totalGeneral = Math.round((totalTarifa + totalConPrecio) * 100) / 100
             return (
               <Card>
                 <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 4 }}>💰 Liquidar servicio por proveedor</div>
-                <div style={{ fontSize: 12, color: S.muted, marginBottom: '1rem' }}>Juntá todas las órdenes sin precio de un contratista, poné una tarifa y calculá el total de una — antes de arreglar el pago. La confección de rollo se cobra por rollo, el resto de las labores por hectárea.</div>
+                <div style={{ fontSize: 12, color: S.muted, marginBottom: '1rem' }}>Juntá todas las órdenes sin pagar de un contratista, con o sin precio. La tarifa se aplica a las que no tienen precio; las que ya lo tienen lo conservan, salvo que tildes "recalcular". La confección de rollo se cobra por rollo, el resto de las labores por hectárea.</div>
                 <div style={{ marginBottom: 12 }}>
                   <Label>Proveedor</Label>
-                  <select value={proveedorLiquidar} onChange={e => { const p = e.target.value; setProveedorLiquidar(p); const ct = (contactos || []).find(c => c.nombre === p); setIvaLiquidar(/inscript/i.test(ct?.iva || '') ? '10.5' : '') }} style={inputStyle}>
+                  <select value={proveedorLiquidar} onChange={e => { const p = e.target.value; setProveedorLiquidar(p); setRecalcularLiquidar([]); const ct = (contactos || []).find(c => c.nombre === p); setIvaLiquidar(/inscript/i.test(ct?.iva || '') ? '10.5' : '') }} style={inputStyle}>
                     <option value="">— Seleccioná —</option>
                     {proveedoresConPendientes.map(p => <option key={p} value={p}>{p}</option>)}
                   </select>
-                  {proveedoresConPendientes.length === 0 && <div style={{ fontSize: 11, color: S.hint, marginTop: 4 }}>No hay órdenes sin precio de ningún contratista por ahora.</div>}
+                  {proveedoresConPendientes.length === 0 && <div style={{ fontSize: 11, color: S.hint, marginTop: 4 }}>No hay órdenes sin pagar de ningún contratista por ahora.</div>}
                 </div>
                 {proveedorLiquidar && (
                   <>
                     <div style={{ border: `1px solid ${S.border}`, borderRadius: 8, overflow: 'hidden', marginBottom: 12 }}>
                       <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
                         <thead><tr style={{ background: S.bg }}>
-                          {['Fecha', 'Campo', 'Lote', 'Tipo', 'Cantidad'].map(h => (
+                          {['Fecha', 'Campo', 'Lote', 'Tipo', 'Cantidad', 'Precio'].map(h => (
                             <th key={h} style={{ padding: '7px 10px', textAlign: 'left', fontSize: 11, color: S.muted, textTransform: 'uppercase' }}>{h}</th>
                           ))}
                         </tr></thead>
@@ -2971,14 +2988,26 @@ function TabOrdenes({ ordenes, campos, campanas, campanaActiva, stockAgro, carga
                                 <td style={{ padding: '7px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600 }}>
                                   {esRollo ? `${(parseFloat(o.cantidad_rollos) || 0).toLocaleString('es-AR')} rollos` : `${(parseFloat(o.superficie_ha_real) || 0).toLocaleString('es-AR')} ha`}
                                 </td>
+                                <td style={{ padding: '7px 10px', fontSize: 12 }}>
+                                  {precioDe(o) > 0 ? (
+                                    <>
+                                      <div style={{ fontFamily: 'monospace', fontWeight: 600, textDecoration: recalcularLiquidar.includes(o.id) ? 'line-through' : 'none' }}>${precioDe(o).toLocaleString('es-AR')}</div>
+                                      <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: S.muted, cursor: 'pointer' }}>
+                                        <input type="checkbox" checked={recalcularLiquidar.includes(o.id)} onChange={e => setRecalcularLiquidar(e.target.checked ? [...recalcularLiquidar, o.id] : recalcularLiquidar.filter(x => x !== o.id))} />
+                                        recalcular
+                                      </label>
+                                    </>
+                                  ) : <span style={{ color: S.amber }}>sin precio</span>}
+                                </td>
                               </tr>
                             )
                           })}
                           <tr style={{ background: S.bg, fontWeight: 700 }}>
                             <td colSpan={4} style={{ padding: '8px 10px' }}>TOTAL — {ordenesDelProveedor.length} orden{ordenesDelProveedor.length !== 1 ? 'es' : ''}</td>
                             <td style={{ padding: '8px 10px', textAlign: 'right', fontFamily: 'monospace' }}>
-                              {totalHa > 0 && `${totalHa.toLocaleString('es-AR')} ha`}{totalHa > 0 && totalRollos > 0 && ' · '}{totalRollos > 0 && `${totalRollos.toLocaleString('es-AR')} rollos`}
+                              {haTodas > 0 && `${haTodas.toLocaleString('es-AR')} ha`}{haTodas > 0 && rollosTodos > 0 && ' · '}{rollosTodos > 0 && `${rollosTodos.toLocaleString('es-AR')} rollos`}
                             </td>
+                            <td style={{ padding: '8px 10px', fontFamily: 'monospace' }}>{totalConPrecio > 0 ? `$${totalConPrecio.toLocaleString('es-AR')}` : ''}</td>
                           </tr>
                         </tbody>
                       </table>
@@ -2995,8 +3024,9 @@ function TabOrdenes({ ordenes, campos, campanas, campanaActiva, stockAgro, carga
                           cant: esRollo ? `${(parseFloat(o.cantidad_rollos) || 0).toLocaleString('es-AR')} rollos` : `${(parseFloat(o.superficie_ha_real) || 0).toLocaleString('es-AR')} ha`,
                         }
                       })
-                      const totalTxt = [totalHa > 0 ? `${totalHa.toLocaleString('es-AR')} ha` : '', totalRollos > 0 ? `${totalRollos.toLocaleString('es-AR')} rollos` : ''].filter(Boolean).join(' · ')
-                      const conTarifa = totalGeneral > 0
+                      const totalTxt = [haTodas > 0 ? `${haTodas.toLocaleString('es-AR')} ha` : '', rollosTodos > 0 ? `${rollosTodos.toLocaleString('es-AR')} rollos` : ''].filter(Boolean).join(' · ')
+                      const conTarifa = totalGeneral > 0 && !faltaTarifa
+                      const txtConPrecio = totalConPrecio > 0 ? `Ya con precio (${ordenesConPrecio.length} trabajo${ordenesConPrecio.length !== 1 ? 's' : ''}): $${totalConPrecio.toLocaleString('es-AR')}` : ''
                       const texto = [
                         `*Resumen de trabajos — ${proveedorLiquidar}*`,
                         'Ramonda Hnos S.A.',
@@ -3007,7 +3037,8 @@ function TabOrdenes({ ordenes, campos, campanas, campanaActiva, stockAgro, carga
                         ...(conTarifa ? [
                           tarifaNum ? `Tarifa: $${tarifaNum.toLocaleString('es-AR')}/ha` : '',
                           tarifaRolloNum ? `Tarifa: $${tarifaRolloNum.toLocaleString('es-AR')}/rollo` : '',
-                          ivaLiqNum ? `Neto: $${Math.round(netoGeneral).toLocaleString('es-AR')} + IVA ${String(ivaLiqNum).replace('.', ',')}%: $${(totalGeneral - Math.round(netoGeneral)).toLocaleString('es-AR')}` : '',
+                          ivaLiqNum && totalTarifa > 0 ? `Neto: $${Math.round(netoGeneral).toLocaleString('es-AR')} + IVA ${String(ivaLiqNum).replace('.', ',')}%: $${(totalTarifa - Math.round(netoGeneral)).toLocaleString('es-AR')}` : '',
+                          txtConPrecio,
                           `*A pagar: $${totalGeneral.toLocaleString('es-AR')}*`,
                         ].filter(Boolean) : []),
                         '',
@@ -3022,7 +3053,7 @@ function TabOrdenes({ ordenes, campos, campanas, campanaActiva, stockAgro, carga
                           ${filas.map(f => `<tr><td>${f.fecha}</td><td>${esc(f.campo)}</td><td>${esc(f.lote)}</td><td>${esc(f.tipo)}</td><td class="n">${f.cant}</td></tr>`).join('')}
                           <tr><td colspan="4"><b>TOTAL — ${filas.length} trabajo${filas.length !== 1 ? 's' : ''}</b></td><td class="n"><b>${totalTxt}</b></td></tr>
                           </tbody></table>
-                          ${conTarifa ? `<p>${tarifaNum ? `Tarifa: $${tarifaNum.toLocaleString('es-AR')}/ha. ` : ''}${tarifaRolloNum ? `Tarifa: $${tarifaRolloNum.toLocaleString('es-AR')}/rollo. ` : ''}${ivaLiqNum ? `Neto $${Math.round(netoGeneral).toLocaleString('es-AR')} + IVA ${ivaLiqNum}% $${(totalGeneral - Math.round(netoGeneral)).toLocaleString('es-AR')}. ` : ''}<b>A pagar: $${totalGeneral.toLocaleString('es-AR')}</b></p>` : ''}
+                          ${conTarifa ? `<p>${tarifaNum ? `Tarifa: $${tarifaNum.toLocaleString('es-AR')}/ha. ` : ''}${tarifaRolloNum ? `Tarifa: $${tarifaRolloNum.toLocaleString('es-AR')}/rollo. ` : ''}${txtConPrecio ? `${txtConPrecio}. ` : ''}${ivaLiqNum && totalTarifa > 0 ? `Neto $${Math.round(netoGeneral).toLocaleString('es-AR')} + IVA ${ivaLiqNum}% $${(totalTarifa - Math.round(netoGeneral)).toLocaleString('es-AR')}. ` : ''}<b>A pagar: $${totalGeneral.toLocaleString('es-AR')}</b></p>` : ''}
                           </body></html>`)
                         w.document.close(); w.focus(); w.print()
                       }
@@ -3032,7 +3063,7 @@ function TabOrdenes({ ordenes, campos, campanas, campanaActiva, stockAgro, carga
                           <button onClick={async () => { try { await navigator.clipboard.writeText(texto); alert('Resumen copiado — pegalo en WhatsApp.') } catch { alert(texto) } }}
                             style={{ ...btn, background: S.surface, border: `1px solid ${S.border}`, color: S.text }}>📋 Copiar texto</button>
                           <button onClick={imprimir} style={{ ...btn, background: S.surface, border: `1px solid ${S.border}`, color: S.text }}>🖨 Imprimir / PDF</button>
-                          <span style={{ fontSize: 11, color: S.hint }}>{conTarifa ? 'Incluye la tarifa y el total.' : 'Solo fechas, campos y hectáreas (todavía sin precio).'}</span>
+                          <span style={{ fontSize: 11, color: S.hint }}>{conTarifa ? 'Incluye los precios y el total.' : 'Solo fechas, campos y hectáreas (todavía sin precio).'}</span>
                         </div>
                       )
                     })()}
@@ -3049,44 +3080,47 @@ function TabOrdenes({ ordenes, campos, campanas, campanaActiva, stockAgro, carga
                           <input type="number" value={tarifaRolloLiquidar} onChange={e => setTarifaRolloLiquidar(e.target.value)} placeholder="ej. 8000" style={inputStyle} />
                         </div>
                       )}
-                      <div>
+                      {ordenesTarifa.length > 0 && <div>
                         <Label>Factura</Label>
                         <select value={ivaLiquidar} onChange={e => setIvaLiquidar(e.target.value)} style={inputStyle}>
                           <option value="">Sin factura (sin IVA)</option>
                           <option value="10.5">Con factura · IVA 10,5%</option>
                           <option value="21">Con factura · IVA 21%</option>
                         </select>
-                      </div>
+                      </div>}
                       <div>
-                        <Label>Total a pagar{ivaLiqNum ? ' (con IVA)' : ''}</Label>
+                        <Label>Total a pagar{ivaLiqNum && totalTarifa > 0 ? ' (con IVA)' : ''}</Label>
                         <div style={{ padding: '9px 12px', border: `1px solid ${S.border}`, borderRadius: 6, background: S.bg, fontFamily: 'monospace', fontWeight: 700, fontSize: 15, color: S.red }}>
                           ${totalGeneral.toLocaleString('es-AR')}
                         </div>
-                        {ivaLiqNum > 0 && netoGeneral > 0 && <div style={{ fontSize: 11, color: S.muted, marginTop: 3 }}>Neto ${Math.round(netoGeneral).toLocaleString('es-AR')} + IVA ${(totalGeneral - Math.round(netoGeneral)).toLocaleString('es-AR')}</div>}
+                        {totalConPrecio > 0 && totalTarifa > 0 && <div style={{ fontSize: 11, color: S.muted, marginTop: 3 }}>Con tarifa ${totalTarifa.toLocaleString('es-AR')} + ya con precio ${totalConPrecio.toLocaleString('es-AR')}</div>}
+                        {faltaTarifa && totalConPrecio > 0 && <div style={{ fontSize: 11, color: S.amber, marginTop: 3 }}>Falta la tarifa de las órdenes sin precio</div>}
+                        {ivaLiqNum > 0 && netoGeneral > 0 && <div style={{ fontSize: 11, color: S.muted, marginTop: 3 }}>Neto ${Math.round(netoGeneral).toLocaleString('es-AR')} + IVA ${(totalTarifa - Math.round(netoGeneral)).toLocaleString('es-AR')}</div>}
                       </div>
                     </div>
                   </>
                 )}
                 {(() => {
-                  // Aplica la tarifa (y el IVA) a todas las órdenes del proveedor.
+                  // Aplica la tarifa (y el IVA) a las órdenes sin precio y a las tildadas
+                  // para recalcular; las demás quedan con el precio que tenían.
                   // Con "y pagar ahora" pasa directo a la pestaña Pagos con esas
                   // órdenes ya marcadas, el monto cargado y los datos del contacto
                   // para el recibo — se paga y sale el recibo sin buscar nada.
                   const aplicarTarifa = async (pagarAhora) => {
                     setGuardandoLiquidar(true)
-                    for (const o of ordenesHa) {
+                    for (const o of (tarifaNum ? ordenesHa : [])) {
                       // costo_total = lo que se paga (con IVA si hay factura); el
                       // neto para la rentabilidad sale de costo_total ÷ (1 + IVA).
-                      const costoOrden = Math.round((parseFloat(o.superficie_ha_real) || 0) * tarifaNum * factorIvaLiq)
+                      const costoOrden = costoHaLiq(o)
                       const { error } = await supabase.from('ordenes_trabajo').update({ costo_ha: Math.round(tarifaNum * factorIvaLiq * 100) / 100, costo_total: costoOrden, iva_pct: ivaLiqNum || null }).eq('id', o.id)
                       if (error) { alert('Error al actualizar la orden #' + o.id + ': ' + error.message); setGuardandoLiquidar(false); return }
                     }
-                    for (const o of ordenesRollo) {
-                      const costoOrden = Math.round((parseFloat(o.cantidad_rollos) || 0) * tarifaRolloNum * factorIvaLiq)
+                    for (const o of (tarifaRolloNum ? ordenesRollo : [])) {
+                      const costoOrden = costoRolloLiq(o)
                       const { error } = await supabase.from('ordenes_trabajo').update({ costo_total: costoOrden, iva_pct: ivaLiqNum || null }).eq('id', o.id)
                       if (error) { alert('Error al actualizar la orden #' + o.id + ': ' + error.message); setGuardandoLiquidar(false); return }
                     }
-                    const ids = ordenesDelProveedor.filter(o => o.estado !== 'emitida' && o.estado_pago !== 'pagado').map(o => o.id)
+                    const ids = ordenesDelProveedor.map(o => o.id)
                     const prov = proveedorLiquidar
                     const total = totalGeneral
                     setGuardandoLiquidar(false)
@@ -3095,6 +3129,7 @@ function TabOrdenes({ ordenes, campos, campanas, campanaActiva, stockAgro, carga
                     setTarifaLiquidar('')
                     setTarifaRolloLiquidar('')
                     setIvaLiquidar('')
+                    setRecalcularLiquidar([])
                     await cargar()
                     if (pagarAhora && ids.length) {
                       const ct = (contactos || []).find(c => c.nombre === prov)
@@ -3103,21 +3138,22 @@ function TabOrdenes({ ordenes, campos, campanas, campanaActiva, stockAgro, carga
                       setTabInner('pagos')
                       try { window.scrollTo({ top: 0, behavior: 'smooth' }) } catch { /* nada */ }
                     } else {
-                      alert(`Listo — se aplicó la tarifa a las ${ordenesDelProveedor.length} órdenes de ${prov}. Para pagarlas: pestaña Pagos, marcalas y pagá (sale el recibo).`)
+                      alert(`Listo — se aplicó la tarifa a ${ordenesTarifa.length} ${ordenesTarifa.length !== 1 ? 'órdenes' : 'orden'} de ${prov}. Para pagarlas: pestaña Pagos, marcalas y pagá (sale el recibo).`)
                     }
                   }
                   const deshab = !proveedorLiquidar || (!tarifaNum && !tarifaRolloNum) || guardandoLiquidar
+                  const deshabPagar = !proveedorLiquidar || !ordenesDelProveedor.length || faltaTarifa || guardandoLiquidar
                   return (
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <button disabled={deshab} onClick={() => aplicarTarifa(true)}
-                    style={{ padding: '8px 20px', fontSize: 13, fontWeight: 600, background: S.green, border: 'none', color: '#fff', borderRadius: 6, cursor: 'pointer', opacity: deshab ? 0.5 : 1 }}>
-                    {guardandoLiquidar ? 'Aplicando...' : '💳 Aplicar tarifa y pagar ahora'}
+                  <button disabled={deshabPagar} onClick={() => aplicarTarifa(true)}
+                    style={{ padding: '8px 20px', fontSize: 13, fontWeight: 600, background: S.green, border: 'none', color: '#fff', borderRadius: 6, cursor: 'pointer', opacity: deshabPagar ? 0.5 : 1 }}>
+                    {guardandoLiquidar ? 'Aplicando...' : ordenesTarifa.length ? '💳 Aplicar tarifa y pagar ahora' : '💳 Pagar ahora'}
                   </button>
                   <button disabled={deshab} onClick={() => aplicarTarifa(false)}
                     style={{ padding: '8px 16px', fontSize: 13, fontWeight: 600, background: S.amberLight, border: `1px solid ${S.amber}`, color: S.amber, borderRadius: 6, cursor: 'pointer', opacity: deshab ? 0.5 : 1 }}>
                     ✓ Solo aplicar tarifa (pagar después)
                   </button>
-                  <button onClick={() => { setShowLiquidar(false); setProveedorLiquidar(''); setTarifaLiquidar(''); setTarifaRolloLiquidar('') }} style={{ padding: '8px 16px', fontSize: 13, background: 'transparent', border: `1px solid ${S.border}`, color: S.muted, borderRadius: 6, cursor: 'pointer' }}>
+                  <button onClick={() => { setShowLiquidar(false); setProveedorLiquidar(''); setTarifaLiquidar(''); setTarifaRolloLiquidar(''); setRecalcularLiquidar([]) }} style={{ padding: '8px 16px', fontSize: 13, background: 'transparent', border: `1px solid ${S.border}`, color: S.muted, borderRadius: 6, cursor: 'pointer' }}>
                     Cancelar
                   </button>
                 </div>
