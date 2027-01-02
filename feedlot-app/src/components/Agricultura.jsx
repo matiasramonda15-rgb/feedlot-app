@@ -3811,7 +3811,7 @@ function TabVentasGranos({ ventas, campos, campanas, campanaActiva, cosechas, or
   async function cargarContratos() {
     const [{ data }, { data: cc }] = await Promise.all([
       supabase.from('contratos_granos').select('*, campanas(nombre)').order('entrega_desde', { ascending: true, nullsFirst: false }).order('id'),
-      supabase.from('compras_insumos').select('id, fecha, insumo_nombre, cantidad, unidad, total, precio_unitario, precio_unitario_usd, cotizacion_dolar, proveedor, estado_pago, contrato_id, canje_usd, iva_pct').or('contrato_id.not.is.null,estado_pago.eq.pendiente').order('fecha'),
+      supabase.from('compras_insumos').select('id, fecha, insumo_nombre, cantidad, unidad, total, precio_unitario, precio_unitario_usd, cotizacion_dolar, proveedor, estado_pago, contrato_id, canje_usd, iva_pct, insumo_id, insumo_tipo, retirado').or('contrato_id.not.is.null,estado_pago.eq.pendiente').order('fecha'),
     ])
     setContratos(data || []); setComprasCanje(cc || [])
   }
@@ -3851,6 +3851,19 @@ function TabVentasGranos({ ventas, campos, campanas, campanaActiva, cosechas, or
     if (!confirm(`${cant} ${c.unidad || ''} × USD ${pu} + IVA ${iva}% = USD ${usdTotal.toLocaleString('es-AR')}${cot ? ` ($${Math.round(datos.total).toLocaleString('es-AR')} al dólar ${cot})` : ''}.\n\n¿Es correcto?`)) return
     const { error } = await supabase.from('compras_insumos').update(datos).eq('id', c.id)
     if (error) { alert('No se pudo guardar el precio: ' + error.message); return }
+    // El mismo precio va al stock (promedio ponderado con lo que ya había): de
+    // ahí toman el costo las órdenes de trabajo.
+    if (c.insumo_id && c.insumo_tipo === 'agro') {
+      const { data: item } = await supabase.from('stock_agro').select('cantidad, precio_referencia, precio_referencia_usd').eq('id', c.insumo_id).maybeSingle()
+      if (item) {
+        const hay = Math.max(0, parseFloat(item.cantidad) || 0), deEsta = c.retirado === false ? 0 : Math.min(cant, hay), antes = hay - deEsta
+        const prom = (viejo, nuevo) => { const v = parseFloat(viejo) || 0; return v && hay > 0 ? (antes * v + deEsta * nuevo) / hay : nuevo }
+        const upd = { precio_referencia_usd: Math.round(prom(item.precio_referencia_usd, pu) * 10000) / 10000, actualizado_en: new Date().toISOString() }
+        if (cot) { upd.precio_referencia = Math.round(prom(item.precio_referencia, datos.precio_unitario) * 100) / 100; upd.precio_ultima_compra = datos.precio_unitario }
+        const { error: errSt } = await supabase.from('stock_agro').update(upd).eq('id', c.insumo_id)
+        if (errSt) alert('El precio de la compra se guardó, pero no se pudo actualizar el stock: ' + errSt.message)
+      }
+    }
     cargarContratos()
   }
   async function desvincularCompra(c) {
